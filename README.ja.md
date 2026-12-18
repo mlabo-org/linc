@@ -22,7 +22,7 @@
 `linc` はこの前提に対して、意図的に極端な設計点を試すコンパイラです。
 
 1. **フラット SSA をそのままソース言語にする** — 1 行 1 命令、式のネストなし、双方向型推論なし、可変ローカル変数の代わりに明示的なブロック引数、そして `eff[pure]` / `eff[io]` の明示的な副作用注釈。人間向けの高級言語ではなく、LLM が直接書くためのテキスト形式 SSA 言語として割り切っています。
-2. **100ms 未満の爆速・ゼロ依存ビルド＆ARM64 Mach-O 直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。コールド状態からの通しビルド（構文解析 → 静的検査 → 最適化 → Mach-O 出力 → `codesign -s -`）が単体 CLI で **約 19〜27 ms**、複数モジュールの AppKit/pthread GUI アプリでも **約 61〜63 ms**（記録比較で `rustc -O3` より **4.2〜11.6 倍高速**）で完了するため、LLM の「編集 → ビルド → 検証」ループを待ち時間ほぼゼロで回せます。
+2. **100ms 未満の爆速ビルド・約 16 KiB の極小バイナリ・ARM64 Mach-O 直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。コールド状態からの通しビルド（構文解析 → 静的検査 → 最適化 → Mach-O 出力 → `codesign -s -`）は単体 CLI で **約 19〜27 ms**（`rustc -O3` の **5.9〜11.6 倍速**）、複数モジュールの AppKit/pthread GUI アプリでも **約 61〜63 ms**（**4.2 倍速**）。生成バイナリも単体 CLI で **約 16.7 KiB**（同等プログラムの `rustc -O3` バイナリ比 **約 28〜29.6 分の 1**）、ネイティブ GUI / Metal / WKWebView アプリ本体でも **約 34〜53 KiB** に収まります。
 3. **機械処理しやすい高速フィードバック** — `linc check --json` は静的な SSA・型・副作用検査、埋め込み `test` の実行、`pre`/`post` 契約に対する軽量な境界値反例探索を行い、構造化 JSON 診断（`code` / `file` / `line` / `fix_hint` / `counterexample`）を返します。`linc verify` は指定入力に対する参照 VM と直接出力した ARM64 ネイティブ実行ファイルの出力一致を検証します。
 4. **エコシステムを作り直さず macOS ネイティブ基盤へ直結** — Darwin ARM64 の C / Objective-C ABI（`f32`/`f64`/NEON `v128`、狭幅 C 整数、可変長引数 `...`、HFA / GPR / `x8` 構造体値渡し・返却、`extern static`、`extern weak`）に対応しており、純 `.linc` モジュールから AppKit・Metal・WebKit・SQLite3・Security/Keychain・GCD・POSIX を直接呼び出せます。
 
@@ -91,16 +91,30 @@ end
 
 ---
 
-## 記録済みベンチマーク（コンパイル速度・バイナリサイズ・実行速度）
+## 記録済みベンチマーク・各種実験（コンパイル速度・バイナリサイズ・実行速度）
 
-以下は開発時に **Apple M1 Max** 上で測定した記録値です（`rustc -C opt-level=3 -C target-cpu=native` との `n=10` 交互実行、標準出力・ピクセルハッシュの SHA-256 一致確認済み。詳細は [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)）。`linc` のコンパイル時間は、静的検査・SSA 最適化・Mach-O 生成・`/usr/bin/codesign -s -` まで含めたコールド状態からの通し計測値です。
+以下の対照実験は **Apple M1 Max** 上で、同一アルゴリズムの `rustc -C opt-level=3 -C target-cpu=native` バイナリと比較計測した記録です（`n=10` 交互実行・標準出力およびピクセルハッシュの SHA-256 完全一致確認済み。詳細は [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)）。`linc` のコンパイル時間は、静的検査・SSA 最適化・Mach-O 生成・`/usr/bin/codesign -s -` まで含めたコールド状態からの通し計測値です。
+
+### 同一プログラムでの `rustc -C opt-level=3 -C target-cpu=native` 比較
 
 | ワークロード | コンパイル時間（`linc` 対 `rustc -O3`） | バイナリサイズ（`linc` 対 `rustc -O3`） | 実行時間（`linc` 対 `rustc -O3`） | 備考 |
 |---|---|---|---|---|
-| `json_guard`（32 MiB 3 パターン JSONL 検査） | **19.5 ms** 対 226.4 ms（**11.6 倍速**） | **16.7 KiB** 対 495 KiB | **9.14 ms** 対 9.91 ms（3.42 対 3.15 GiB/s） | NEON SIMD ＋ `mmap` |
-| `logscan_simd`（128 MiB NEON ログ走査） | **20.7 ms** 対 181.7 ms（**8.8 倍速**） | **16.7 KiB** 対 492 KiB | **19.20 ms** 対 20.08 ms（6.51 対 6.22 GiB/s） | `ldp q` 使用の 64B 展開 NEON ループ |
-| `raymarch_rgba`（640x480 `f64`+`fma`） | **26.8 ms** 対 157.5 ms（**5.9 倍速**） | **16.7 KiB** 対 490 KiB | **15.03 ms** 対 14.96 ms（0.995x 同等） | スカラ `f64` ＋ `fma.f64` |
-| `linc_live_studio`（3 モジュール 4 コア 3D レイトレ GUI 12 フレーム） | **61.3 ms** 対 257.5 ms（**4.2 倍速**） | **34.8 KiB** 対 520 KiB | 12.64 ms 対 **10.20 ms** | **実行時間は遅い**（約 1.24x）。ループ跨ぎの FP 最適化不足および自動ベクトル化なしによる差 |
+| `bench_startup`（最小 CLI コールド起動） | **4.9〜6.5 倍速** | **16,704 B**（**28 分の 1**） | **2.477 ms** 対 2.746 ms（**1.11 倍速**） | 併せて `bench_mandel` 61.70 対 60.11 ms (0.974x)、`bench_num` 30.55 対 29.90 ms (0.979x) |
+| `logscan`（32 MiB SWAR ログ走査） | **25.1 ms** 対 201.3 ms（**8.0 倍速**） | **16,704 B** 対 492,752 B（**29.5 分の 1**） | **10.38 ms**（3.01 GiB/s）対 `unsafe mmap`+SWAR 11.69 ms（**1.13 倍速**）／慣用 Rust 33.62 ms（**3.24 倍速**） | ゼロ確保 `mmap` ＋ SWAR |
+| `logscan_simd`（128 MiB NEON ログ走査） | **20.7 ms** 対 181.7 ms（**8.8 倍速**） | **16,704 B** 対 491,936 B（**29.4 分の 1**） | **19.20 ms**（6.51 GiB/s）対 20.08 ms（6.22 GiB/s、**1.05 倍速**） | `ldp q` 使用 64B 展開 NEON ループ（内ループ 61 対 62 命令）。32 MiB は **7.03 ms** 対 7.60 ms（**1.08 倍速**） |
+| `json_guard`（PreToolUse フック：4 KiB 起動 / 32 MiB 監査） | **19.5 ms** 対 226.4 ms（**11.6 倍速**） | **16,704 B** 対 495,232 B（**29.6 分の 1**） | 4 KiB コールド **2.874 ms** 対 3.078 ms（**1.07 倍速**）／32 MiB **9.14 ms** 対 9.91 ms（**1.08 倍速**） | 3 パターン同時 NEON スキャン |
+| `raymarch_rgba`（640x480 `f64`+`fma`+`fn.ptr`） | **26.8 ms** 対 157.5 ms（**5.9 倍速**） | **16,704 B** 対 490,048 B（**29.3 分の 1**） | **15.03 ms** 対 14.96 ms（0.995x 同等） | 64-bit FNV-1a RGBA ハッシュ完全一致 |
+| `linc_live_studio`（3 モジュール 4 コア 3D レイトレ GUI 12 フレーム） | **61.3 ms** 対 257.5 ms（**4.2 倍速**） | **34,800 B** 対 519,696 B（**14.9 分の 1**） | Phase 20 交互計測: 12.64 ms (4c) / 42.25 ms (1c) 対 **10.20 ms** / **33.35 ms**（**遅い**） | その後の FP/ループ最適化（`fccmp`・FP 定数巻上げ等）後の現行単発実測は **10.94 ms** (4c) / **36.03 ms** (1c)・`34,928 B`（Phase 20 の `rustc -O3` 比 約 7% 差・ハッシュ完全一致・4 コア 3.3〜3.43 倍スケーリング） |
+
+### その他の macOS システム・GPU・ネイティブアプリ実験とバイナリサイズ
+
+| 実験内容 | 生成 Mach-O サイズ | 実測結果（Apple M1 Max） |
+|---|---|---|
+| `linc_metal_gpu`（Metal GPU コンピュート 1,048,576 `u32` スレッド） | **33,952 B**（機械語 3,416 B） | GPU 実行 **約 2.15 ms**（`~2,145 us`）、100 万要素で CPU との不一致 **0 件** |
+| `linc_metal_window`（60fps Metal GPU ＋ AppKit `NSWindow`） | **34,880 B**（機械語 12,980 B） | 60 フレーム GPU スループット **338 us/frame（約 2,955 FPS）**（ゼロコピー `MTLBuffer` -> `CGImageCreate`） |
+| `linc_kv_httpd`（SQLite3 ＋ マルチスレッド TCP HTTP/1.1） | **34,736 B**（機械語 5,472 B） | `/usr/lib/libsqlite3.dylib` プリペアド `INSERT`/`SELECT` ＋ `127.0.0.1` ループバック JSON 応答 |
+| `pthread_atomics`（4 コア ARMv8.1 LSE アトミック競合） | **33,232 B** | 4 OS スレッド × 50,000 回競合 `atomic.add`/`cas`、厳密一致 |
+| `LincCockpit`（ハイブリッド `WKWebView` ＋ 動的差し替え `.dylib` 3 本） | 本体 **53,232 B** ＋ 各 `.dylib` **16,848 B**（機械語 284〜440 B） | Electron なしのネイティブ UI（約 30fps ブリッジ）、`dlclose` -> `dlopen` ライブ切替、SQLite ＋ `libcompression`（LZFSE/LZ4/ZLIB） |
 
 現行バイナリでの `./bin/linc build --release` 実測（Apple M1 Max・5 回中央値）：`logscan_simd.linc` **19.4 ms**（17,024 B）、`json_guard.linc` **20.5 ms**（17,136 B）、`fibonacci_recursion.linc` **40.5 ms**（16,896 B・埋め込みテスト＆契約探索込み）、3 モジュール構成の `linc_live_studio` **62.8 ms**（34,912 B）。
 

@@ -22,7 +22,7 @@ Most programming languages and compiler stacks were designed around human ergono
 `linc` explores one deliberately extreme point in that design space:
 
 1. **Flat SSA as the source language** — One operation per line, zero expression nesting, zero bidirectional type inference, explicit block arguments instead of mutable locals, and explicit `eff[pure]` / `eff[io]` effect annotations. It is intentionally closer to a clean, text-format SSA IR than a human-friendly high-level language.
-2. **Sub-100ms zero-dependency builds, direct ARM64 Mach-O emission** — Pure Rust (`std` only, zero Cargo crates) with its own SSA optimizer, register allocator, two-pass ARM64 instruction encoder, Mach-O `MH_EXECUTE` / `MH_DYLIB` writer (`LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_RPATH`, `LC_LOAD_WEAK_DYLIB`, `LC_SYMTAB`), and `.app` packager. No `clang`, `gcc`, `ld`, LLVM, or `lldb` is required. Recorded cold end-to-end builds (parse → check → optimize → emit Mach-O → `codesign -s -`) finish in **~19–27 ms** for single-file CLI tools and **~61–63 ms** for a multi-module AppKit/pthread GUI app (**4.2x–11.6x faster** than `rustc -O3` in recorded comparisons), keeping LLM edit-compile-verify loops near-instant.
+2. **Sub-100ms builds, ~16 KiB binaries, direct ARM64 Mach-O emission** — Pure Rust (`std` only, zero Cargo crates) with its own SSA optimizer, register allocator, two-pass ARM64 instruction encoder, Mach-O `MH_EXECUTE` / `MH_DYLIB` writer (`LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_RPATH`, `LC_LOAD_WEAK_DYLIB`, `LC_SYMTAB`), and `.app` packager. No `clang`, `gcc`, `ld`, LLVM, or `lldb` is required. Recorded cold end-to-end builds (parse → check → optimize → emit Mach-O → `codesign -s -`) finish in **~19–27 ms** for single-file CLI tools (**5.9x–11.6x faster** than `rustc -O3`) and **~61–63 ms** for a multi-module AppKit/pthread GUI app (**4.2x faster**), emitting **~16.7 KiB** standalone CLI binaries (**~28x–29.6x smaller** than equivalent `rustc -O3` binaries) and **~34–53 KiB** native GUI/Metal/WKWebView executables.
 3. **Fast machine-actionable feedback** — `linc check --json` runs static SSA/type/effect checks, embedded `test` assertions, and lightweight boundary-value counterexample search on `pre`/`post` contracts, returning structured JSON diagnostics (`code`, `file`, `line`, `fix_hint`, `counterexample`). `linc verify` compares the reference VM output against the emitted ARM64 native binary on the given input.
 4. **Native macOS interop without rebuilding the ecosystem** — Rather than re-implementing an entire OS ecosystem, `linc` speaks the Darwin ARM64 C/ObjC ABI (`f32`/`f64`/NEON `v128`, narrow C ints, variadic `...`, HFA / GPR / `x8` struct passing & return, `extern static`, `extern weak`) so pure `.linc` modules call AppKit, Metal, WebKit, SQLite3, Security/Keychain, GCD, and POSIX directly.
 
@@ -91,16 +91,30 @@ All windows below are native Apple Silicon macOS binaries emitted directly by `l
 
 ---
 
-## Recorded Benchmarks (Compile Speed, Binary Size & Runtime)
+## Recorded Benchmarks & Experiments (Compile Speed, Binary Size & Runtime)
 
-The measurements below were recorded during development on an **Apple M1 Max** (`n=10` alternating runs against `rustc -C opt-level=3 -C target-cpu=native`, SHA-256 identical stdout/pixel hashes; full details in [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)). `linc` compile times measure cold, end-to-end native builds including static checks, SSA optimization, Mach-O emission, and `/usr/bin/codesign -s -`.
+All head-to-head comparisons below were recorded on an **Apple M1 Max** against algorithm-matched `rustc -C opt-level=3 -C target-cpu=native` binaries (`n=10` alternating runs, SHA-256 identical stdout/pixel hashes; full logs in [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)). `linc` compile times measure cold, end-to-end builds including static checks, SSA optimization, Mach-O emission, and `/usr/bin/codesign -s -`.
+
+### Head-to-Head vs. `rustc -C opt-level=3 -C target-cpu=native`
 
 | Workload | Compile Time (`linc` vs `rustc -O3`) | Binary Size (`linc` vs `rustc -O3`) | Runtime (`linc` vs `rustc -O3`) | Notes |
 |---|---|---|---|---|
-| `json_guard` (32 MiB 3-pattern JSONL scan) | **19.5 ms** vs 226.4 ms (**11.6x faster**) | **16.7 KiB** vs 495 KiB | **9.14 ms** vs 9.91 ms (3.42 vs 3.15 GiB/s) | NEON SIMD + `mmap` |
-| `logscan_simd` (128 MiB NEON log scan) | **20.7 ms** vs 181.7 ms (**8.8x faster**) | **16.7 KiB** vs 492 KiB | **19.20 ms** vs 20.08 ms (6.51 vs 6.22 GiB/s) | 64B unrolled NEON loop with `ldp q` |
-| `raymarch_rgba` (640x480 `f64`+`fma`) | **26.8 ms** vs 157.5 ms (**5.9x faster**) | **16.7 KiB** vs 490 KiB | **15.03 ms** vs 14.96 ms (0.995x parity) | Scalar `f64` + `fma.f64` |
-| `linc_live_studio` (3-module 4-core 3D raytracer GUI, 12 frames) | **61.3 ms** vs 257.5 ms (**4.2x faster**) | **34.8 KiB** vs 520 KiB | 12.64 ms vs **10.20 ms** | **Runtime is slower** (~1.24x) due to fewer cross-loop FP optimizations and no auto-vectorization |
+| `bench_startup` (minimal CLI cold start) | **4.9–6.5x faster** | **16,704 B** (**28x smaller**) | **2.477 ms** vs 2.746 ms (**1.11x faster**) | Also `bench_mandel` 61.70 vs 60.11 ms (0.974x), `bench_num` 30.55 vs 29.90 ms (0.979x) |
+| `logscan` (32 MiB SWAR log scan) | **25.1 ms** vs 201.3 ms (**8.0x faster**) | **16,704 B** vs 492,752 B (**29.5x smaller**) | **10.38 ms** (3.01 GiB/s) vs 11.69 ms `unsafe mmap`+SWAR (**1.13x**) / 33.62 ms idiomatic (**3.24x**) | Zero-alloc `mmap` + SWAR |
+| `logscan_simd` (128 MiB NEON log scan) | **20.7 ms** vs 181.7 ms (**8.8x faster**) | **16,704 B** vs 491,936 B (**29.4x smaller**) | **19.20 ms** (6.51 GiB/s) vs 20.08 ms (6.22 GiB/s, **1.05x**) | 64B unrolled NEON loop with `ldp q` (61 vs 62 inner-loop insts); 32 MiB: **7.03 ms** vs 7.60 ms (**1.08x**) |
+| `json_guard` (PreToolUse hook: 4 KiB cold / 32 MiB audit) | **19.5 ms** vs 226.4 ms (**11.6x faster**) | **16,704 B** vs 495,232 B (**29.6x smaller**) | **2.874 ms** vs 3.078 ms (4 KiB cold, **1.07x**); **9.14 ms** vs 9.91 ms (32 MiB, **1.08x**) | 3-pattern NEON scanner |
+| `raymarch_rgba` (640x480 `f64`+`fma`+`fn.ptr`) | **26.8 ms** vs 157.5 ms (**5.9x faster**) | **16,704 B** vs 490,048 B (**29.3x smaller**) | **15.03 ms** vs 14.96 ms (0.995x parity) | Bit-exact 64-bit FNV-1a RGBA hash |
+| `linc_live_studio` (3-module 4-core 3D raytracer GUI, 12 frames) | **61.3 ms** vs 257.5 ms (**4.2x faster**) | **34,800 B** vs 519,696 B (**14.9x smaller**) | Phase 20 alternating: 12.64 ms (4c) / 42.25 ms (1c) vs **10.20 ms** / **33.35 ms** (**slower**) | After later FP/loop-latch opts (`fccmp`, FP const hoisting): live single-run measured **10.94 ms** (4c) / **36.03 ms** (1c) at `34,928 B` (within ~7% of Phase 20 `rustc -O3`, bit-identical hash; 3.3x–3.43x 4-core scaling) |
+
+### Additional macOS Systems, GPU & Native App Footprint Experiments
+
+| Experiment | Native Mach-O Size | Measured Result (Apple M1 Max) |
+|---|---|---|
+| `linc_metal_gpu` (Metal GPU compute, 1,048,576 `u32` threads) | **33,952 B** (3,416 B code) | **~2.15 ms** (`~2,145 us`) GPU dispatch, **0 mismatches** vs CPU across 1M elements |
+| `linc_metal_window` (60fps Metal GPU + AppKit `NSWindow`) | **34,880 B** (12,980 B code) | 60-frame GPU throughput **338 us/frame (~2,955 FPS)** via zero-copy `MTLBuffer` -> `CGImageCreate` |
+| `linc_kv_httpd` (SQLite3 + multi-threaded TCP HTTP/1.1) | **34,736 B** (5,472 B code) | Live `/usr/lib/libsqlite3.dylib` prepared `INSERT`/`SELECT` + `127.0.0.1` loopback JSON round-trip |
+| `pthread_atomics` (4-core ARMv8.1 LSE atomic contention) | **33,232 B** | 4 OS threads × 50,000 contested `atomic.add`/`cas` ops, exact deterministic totals |
+| `LincCockpit` (Hybrid `WKWebView` + 3 hot-swapped `.dylib` plugins) | **53,232 B** app + **16,848 B** per `.dylib` (284–440 B code) | Zero-Electron native macOS UI (~30fps bridge), live `dlclose` -> `dlopen`, SQLite + `libcompression` (LZFSE/LZ4/ZLIB) |
 
 Live re-checks of `./bin/linc build --release` on the current compiler (5-run median, Apple M1 Max): `logscan_simd.linc` **19.4 ms** (17,024 B), `json_guard.linc` **20.5 ms** (17,136 B), `fibonacci_recursion.linc` **40.5 ms** (16,896 B, includes embedded `test` & contract sweep), and 3-module `linc_live_studio` **62.8 ms** (34,912 B).
 

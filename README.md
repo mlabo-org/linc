@@ -77,11 +77,11 @@ All windows below are native Apple Silicon macOS binaries emitted directly by `l
 
 | `LincCockpit` (EN UI — `WKWebView` + `.dylib` hot-swap + SQLite) | `LincMetalWindow` (60fps Metal GPU compute raymarcher) |
 |---|---|
-| ![LincCockpit EN](docs/linc-cockpit-en.png) | ![LincMetalWindow](docs/linc-metal-window.png) |
+| ![LincCockpit EN](docs/linc-cockpit-en.png) | ![LincMetalWindow live GPU raymarcher](docs/linc-metal-window.gif) |
 
 | `LincLiveStudio` (4-core `pthread` + ARMv8.1 LSE atomic raytracer) | `LincWebViewDemo` (Native `WKWebView` + `WKScriptMessageHandler`) |
 |---|---|
-| ![LincLiveStudio](docs/linc-live-studio.png) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
+| ![LincLiveStudio live 4-core raytracer](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 
 ### Out-of-Tree Prototype Built with `linc`
 

@@ -77,11 +77,11 @@ end
 
 | `LincCockpit`（JA UI — `WKWebView` ＋ `.dylib` 差し替え ＋ SQLite） | `LincMetalWindow`（60fps Metal GPU レイマーチ描画） |
 |---|---|
-| ![LincCockpit JA](docs/linc-cockpit-ja.png) | ![LincMetalWindow](docs/linc-metal-window.png) |
+| ![LincCockpit JA](docs/linc-cockpit-ja.png) | ![LincMetalWindow ライブ GPU レイマーチ](docs/linc-metal-window.gif) |
 
 | `LincLiveStudio`（4 コア `pthread` ＋ ARMv8.1 LSE アトミック レイトレーサ） | `LincWebViewDemo`（ネイティブ `WKWebView` ＋ `WKScriptMessageHandler`） |
 |---|---|
-| ![LincLiveStudio](docs/linc-live-studio.png) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
+| ![LincLiveStudio ライブ 4 コア レイトレーサ](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 
 ### `linc` で構築した外部プロトタイプ
 

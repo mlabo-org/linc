@@ -22,7 +22,7 @@
 `linc` はこの前提に対して、意図的に極端な設計点を試すコンパイラです。
 
 1. **フラット SSA をそのままソース言語にする** — 1 行 1 命令、式のネストなし、双方向型推論なし、可変ローカル変数の代わりに明示的なブロック引数、そして `eff[pure]` / `eff[io]` の明示的な副作用注釈。人間向けの高級言語ではなく、LLM が直接書くためのテキスト形式 SSA 言語として割り切っています。
-2. **外部依存ゼロの Rust から ARM64 Mach-O を直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。
+2. **100ms 未満の爆速・ゼロ依存ビルド＆ARM64 Mach-O 直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。コールド状態からの通しビルド（構文解析 → 静的検査 → 最適化 → Mach-O 出力 → `codesign -s -`）が単体 CLI で **約 19〜27 ms**、複数モジュールの AppKit/pthread GUI アプリでも **約 61〜63 ms**（記録比較で `rustc -O3` より **4.2〜11.6 倍高速**）で完了するため、LLM の「編集 → ビルド → 検証」ループを待ち時間ほぼゼロで回せます。
 3. **機械処理しやすい高速フィードバック** — `linc check --json` は静的な SSA・型・副作用検査、埋め込み `test` の実行、`pre`/`post` 契約に対する軽量な境界値反例探索を行い、構造化 JSON 診断（`code` / `file` / `line` / `fix_hint` / `counterexample`）を返します。`linc verify` は指定入力に対する参照 VM と直接出力した ARM64 ネイティブ実行ファイルの出力一致を検証します。
 4. **エコシステムを作り直さず macOS ネイティブ基盤へ直結** — Darwin ARM64 の C / Objective-C ABI（`f32`/`f64`/NEON `v128`、狭幅 C 整数、可変長引数 `...`、HFA / GPR / `x8` 構造体値渡し・返却、`extern static`、`extern weak`）に対応しており、純 `.linc` モジュールから AppKit・Metal・WebKit・SQLite3・Security/Keychain・GCD・POSIX を直接呼び出せます。
 
@@ -91,16 +91,18 @@ end
 
 ---
 
-## 記録済みベンチマーク（勝ちも負けも併記）
+## 記録済みベンチマーク（コンパイル速度・バイナリサイズ・実行速度）
 
-以下は開発時に **Apple M1 Max** 上で測定した記録値です（`rustc -C opt-level=3 -C target-cpu=native` との `n=10` 交互実行、標準出力・ピクセルハッシュの SHA-256 一致確認済み。詳細は [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)）。
+以下は開発時に **Apple M1 Max** 上で測定した記録値です（`rustc -C opt-level=3 -C target-cpu=native` との `n=10` 交互実行、標準出力・ピクセルハッシュの SHA-256 一致確認済み。詳細は [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)）。`linc` のコンパイル時間は、静的検査・SSA 最適化・Mach-O 生成・`/usr/bin/codesign -s -` まで含めたコールド状態からの通し計測値です。
 
-| ワークロード | `linc` | `rustc -O3 -C target-cpu=native` | 備考 |
-|---|---|---|---|
-| `logscan_simd`（128 MiB NEON ログ走査） | **19.20 ms** (6.51 GiB/s) | 20.08 ms (6.22 GiB/s) | `ldp q` 使用の 64B 展開 NEON ループ。バイナリ 16.7 KiB 対 492 KiB、ビルド約 21 ms 対 182 ms |
-| `json_guard`（32 MiB 3 パターン JSONL 検査） | **9.14 ms** (3.42 GiB/s) | 9.91 ms (3.15 GiB/s) | ビルド 19.5 ms 対 226.4 ms、バイナリ 16.7 KiB 対 495 KiB |
-| `raymarch_rgba`（640x480 `f64`+`fma`） | **15.03 ms** | 14.96 ms | 同等（0.995x）。ビルド 26.8 ms 対 157.5 ms |
-| `linc_live_studio`（4 コア 3D レイトレ 12 フレーム） | 12.64 ms | **10.20 ms** | **`linc` が遅い**（約 1.24x）。ループ跨ぎの FP 最適化不足および自動ベクトル化なしによる差 |
+| ワークロード | コンパイル時間（`linc` 対 `rustc -O3`） | バイナリサイズ（`linc` 対 `rustc -O3`） | 実行時間（`linc` 対 `rustc -O3`） | 備考 |
+|---|---|---|---|---|
+| `json_guard`（32 MiB 3 パターン JSONL 検査） | **19.5 ms** 対 226.4 ms（**11.6 倍速**） | **16.7 KiB** 対 495 KiB | **9.14 ms** 対 9.91 ms（3.42 対 3.15 GiB/s） | NEON SIMD ＋ `mmap` |
+| `logscan_simd`（128 MiB NEON ログ走査） | **20.7 ms** 対 181.7 ms（**8.8 倍速**） | **16.7 KiB** 対 492 KiB | **19.20 ms** 対 20.08 ms（6.51 対 6.22 GiB/s） | `ldp q` 使用の 64B 展開 NEON ループ |
+| `raymarch_rgba`（640x480 `f64`+`fma`） | **26.8 ms** 対 157.5 ms（**5.9 倍速**） | **16.7 KiB** 対 490 KiB | **15.03 ms** 対 14.96 ms（0.995x 同等） | スカラ `f64` ＋ `fma.f64` |
+| `linc_live_studio`（3 モジュール 4 コア 3D レイトレ GUI 12 フレーム） | **61.3 ms** 対 257.5 ms（**4.2 倍速**） | **34.8 KiB** 対 520 KiB | 12.64 ms 対 **10.20 ms** | **実行時間は遅い**（約 1.24x）。ループ跨ぎの FP 最適化不足および自動ベクトル化なしによる差 |
+
+現行バイナリでの `./bin/linc build --release` 実測（Apple M1 Max・5 回中央値）：`logscan_simd.linc` **19.4 ms**（17,024 B）、`json_guard.linc` **20.5 ms**（17,136 B）、`fibonacci_recursion.linc` **40.5 ms**（16,896 B・埋め込みテスト＆契約探索込み）、3 モジュール構成の `linc_live_studio` **62.8 ms**（34,912 B）。
 
 ※上記は単一マシン上の開発時点の記録であり、すべてのワークロードで同じ比率を保証するものではありません。
 

@@ -22,7 +22,7 @@ Most programming languages and compiler stacks were designed around human ergono
 `linc` explores one deliberately extreme point in that design space:
 
 1. **Flat SSA as the source language** — One operation per line, zero expression nesting, zero bidirectional type inference, explicit block arguments instead of mutable locals, and explicit `eff[pure]` / `eff[io]` effect annotations. It is intentionally closer to a clean, text-format SSA IR than a human-friendly high-level language.
-2. **Zero-dependency Rust, direct ARM64 Mach-O emission** — Pure Rust (`std` only, zero Cargo crates) with its own SSA optimizer, register allocator, two-pass ARM64 instruction encoder, Mach-O `MH_EXECUTE` / `MH_DYLIB` writer (`LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_RPATH`, `LC_LOAD_WEAK_DYLIB`, `LC_SYMTAB`), and `.app` packager. No `clang`, `gcc`, `ld`, LLVM, or `lldb` is required.
+2. **Sub-100ms zero-dependency builds, direct ARM64 Mach-O emission** — Pure Rust (`std` only, zero Cargo crates) with its own SSA optimizer, register allocator, two-pass ARM64 instruction encoder, Mach-O `MH_EXECUTE` / `MH_DYLIB` writer (`LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_RPATH`, `LC_LOAD_WEAK_DYLIB`, `LC_SYMTAB`), and `.app` packager. No `clang`, `gcc`, `ld`, LLVM, or `lldb` is required. Recorded cold end-to-end builds (parse → check → optimize → emit Mach-O → `codesign -s -`) finish in **~19–27 ms** for single-file CLI tools and **~61–63 ms** for a multi-module AppKit/pthread GUI app (**4.2x–11.6x faster** than `rustc -O3` in recorded comparisons), keeping LLM edit-compile-verify loops near-instant.
 3. **Fast machine-actionable feedback** — `linc check --json` runs static SSA/type/effect checks, embedded `test` assertions, and lightweight boundary-value counterexample search on `pre`/`post` contracts, returning structured JSON diagnostics (`code`, `file`, `line`, `fix_hint`, `counterexample`). `linc verify` compares the reference VM output against the emitted ARM64 native binary on the given input.
 4. **Native macOS interop without rebuilding the ecosystem** — Rather than re-implementing an entire OS ecosystem, `linc` speaks the Darwin ARM64 C/ObjC ABI (`f32`/`f64`/NEON `v128`, narrow C ints, variadic `...`, HFA / GPR / `x8` struct passing & return, `extern static`, `extern weak`) so pure `.linc` modules call AppKit, Metal, WebKit, SQLite3, Security/Keychain, GCD, and POSIX directly.
 
@@ -91,16 +91,18 @@ All windows below are native Apple Silicon macOS binaries emitted directly by `l
 
 ---
 
-## Recorded Benchmarks (Wins and Losses)
+## Recorded Benchmarks (Compile Speed, Binary Size & Runtime)
 
-The measurements below were recorded during development on an **Apple M1 Max** (`n=10` alternating runs against `rustc -C opt-level=3 -C target-cpu=native`, SHA-256 identical stdout/pixel hashes; full details in [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)):
+The measurements below were recorded during development on an **Apple M1 Max** (`n=10` alternating runs against `rustc -C opt-level=3 -C target-cpu=native`, SHA-256 identical stdout/pixel hashes; full details in [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)). `linc` compile times measure cold, end-to-end native builds including static checks, SSA optimization, Mach-O emission, and `/usr/bin/codesign -s -`.
 
-| Workload | `linc` | `rustc -O3 -C target-cpu=native` | Notes |
-|---|---|---|---|
-| `logscan_simd` (128 MiB NEON log scan) | **19.20 ms** (6.51 GiB/s) | 20.08 ms (6.22 GiB/s) | 64B unrolled NEON loop with `ldp q`; 16.7 KiB vs 492 KiB binary; ~21 ms vs ~182 ms build |
-| `json_guard` (32 MiB 3-pattern JSONL scan) | **9.14 ms** (3.42 GiB/s) | 9.91 ms (3.15 GiB/s) | 19.5 ms vs 226.4 ms build; 16.7 KiB vs 495 KiB binary |
-| `raymarch_rgba` (640x480 `f64`+`fma`) | **15.03 ms** | 14.96 ms | Parity (0.995x); 26.8 ms vs 157.5 ms build |
-| `linc_live_studio` (4-core 3D raytracer, 12 frames) | 12.64 ms | **10.20 ms** | **`linc` is slower** (~1.24x) due to fewer cross-loop FP optimizations and no auto-vectorization |
+| Workload | Compile Time (`linc` vs `rustc -O3`) | Binary Size (`linc` vs `rustc -O3`) | Runtime (`linc` vs `rustc -O3`) | Notes |
+|---|---|---|---|---|
+| `json_guard` (32 MiB 3-pattern JSONL scan) | **19.5 ms** vs 226.4 ms (**11.6x faster**) | **16.7 KiB** vs 495 KiB | **9.14 ms** vs 9.91 ms (3.42 vs 3.15 GiB/s) | NEON SIMD + `mmap` |
+| `logscan_simd` (128 MiB NEON log scan) | **20.7 ms** vs 181.7 ms (**8.8x faster**) | **16.7 KiB** vs 492 KiB | **19.20 ms** vs 20.08 ms (6.51 vs 6.22 GiB/s) | 64B unrolled NEON loop with `ldp q` |
+| `raymarch_rgba` (640x480 `f64`+`fma`) | **26.8 ms** vs 157.5 ms (**5.9x faster**) | **16.7 KiB** vs 490 KiB | **15.03 ms** vs 14.96 ms (0.995x parity) | Scalar `f64` + `fma.f64` |
+| `linc_live_studio` (3-module 4-core 3D raytracer GUI, 12 frames) | **61.3 ms** vs 257.5 ms (**4.2x faster**) | **34.8 KiB** vs 520 KiB | 12.64 ms vs **10.20 ms** | **Runtime is slower** (~1.24x) due to fewer cross-loop FP optimizations and no auto-vectorization |
+
+Live re-checks of `./bin/linc build --release` on the current compiler (5-run median, Apple M1 Max): `logscan_simd.linc` **19.4 ms** (17,024 B), `json_guard.linc` **20.5 ms** (17,136 B), `fibonacci_recursion.linc` **40.5 ms** (16,896 B, includes embedded `test` & contract sweep), and 3-module `linc_live_studio` **62.8 ms** (34,912 B).
 
 These are point-in-time development measurements on one machine, not universal performance guarantees.
 

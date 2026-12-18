@@ -1,0 +1,217 @@
+module std_http
+
+import "std/objc.linc" as objc
+import "std/block.linc" as blk
+import "std/gcd.linc" as gcd
+
+# macOS `Foundation.framework` (`NSURLSession`) synchronous HTTP GET bindings.
+# All internal ObjC class/selector strings, callback context, and msgSend wrappers stay private.
+
+pub struct @HttpResponse
+  status_code:i64
+  data:i64
+  body_ptr:i64
+  body_len:i64
+  error:i64
+end
+
+struct @HttpCtx
+  out_resp:i64
+  sema:i64
+end
+
+const @cls_nsurl:str = "NSURL"
+const @cls_nsurlsession:str = "NSURLSession"
+
+const @sel_url_with_string:str = "URLWithString:"
+const @sel_shared_session:str = "sharedSession"
+const @sel_data_task_with_url:str = "dataTaskWithURL:completionHandler:"
+const @sel_resume:str = "resume"
+const @sel_responds_to_sel:str = "respondsToSelector:"
+const @sel_status_code:str = "statusCode"
+const @sel_retain:str = "retain"
+const @sel_bytes:str = "bytes"
+const @sel_length:str = "length"
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool1(%recv:i64, %sel:i64, %a0:i64) -> bool as "_objc_msgSend"
+
+fn @foundation_get_class(%name:i64) -> i64 eff[io]
+  block @entry
+    %cls:i64 = call @objc::objc_getClass(%name)
+    %z:i64 = const.i64 0
+    %is_nil:bool = eq.i64 %cls %z
+    cbr %is_nil @link_foundation @done(%cls)
+  block @link_foundation
+    %dummy:i64 = call @objc::NSStringFromSelector(%z)
+    %cls2:i64 = call @objc::objc_getClass(%name)
+    br @done(%cls2)
+  block @done(%res:i64)
+    ret.i64 %res
+end
+
+fn @http_response_zero(%resp:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    field.store @HttpResponse.status_code %resp %z
+    field.store @HttpResponse.data %resp %z
+    field.store @HttpResponse.body_ptr %resp %z
+    field.store @HttpResponse.body_len %resp %z
+    field.store @HttpResponse.error %resp %z
+    ret.void
+end
+
+fn @http_completion_invoke(%self_block:i64, %data:i64, %response:i64, %error:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ctx:i64 = call @blk::block1_ctx(%self_block)
+    %out_resp:i64 = field.load @HttpCtx.out_resp %ctx
+    %sema:i64 = field.load @HttpCtx.sema %ctx
+    %resp_nil:bool = eq.i64 %response %z
+    cbr %resp_nil @check_data @check_status_sel
+  block @check_status_sel
+    %sn_rts:i64 = str.ptr @sel_responds_to_sel
+    %sel_rts:i64 = call @objc::sel_registerName(%sn_rts)
+    %sn_sc:i64 = str.ptr @sel_status_code
+    %sel_sc:i64 = call @objc::sel_registerName(%sn_sc)
+    %has_sc:bool = call @msg_bool1(%response, %sel_rts, %sel_sc)
+    cbr %has_sc @read_status(%sel_sc) @check_data
+  block @read_status(%sel_status:i64)
+    %sc:i64 = call @objc::objc_msg0(%response, %sel_status)
+    field.store @HttpResponse.status_code %out_resp %sc
+    br @check_data
+  block @check_data
+    %data_nil:bool = eq.i64 %data %z
+    cbr %data_nil @check_error @store_data
+  block @store_data
+    %sn_ret:i64 = str.ptr @sel_retain
+    %sel_ret:i64 = call @objc::sel_registerName(%sn_ret)
+    %data_ret:i64 = call @objc::objc_msg0(%data, %sel_ret)
+    field.store @HttpResponse.data %out_resp %data_ret
+    %sn_bytes:i64 = str.ptr @sel_bytes
+    %sel_bytes:i64 = call @objc::sel_registerName(%sn_bytes)
+    %bptr:i64 = call @objc::objc_msg0(%data_ret, %sel_bytes)
+    %sn_len:i64 = str.ptr @sel_length
+    %sel_len:i64 = call @objc::sel_registerName(%sn_len)
+    %blen:i64 = call @objc::objc_msg0(%data_ret, %sel_len)
+    field.store @HttpResponse.body_ptr %out_resp %bptr
+    field.store @HttpResponse.body_len %out_resp %blen
+    br @check_error
+  block @check_error
+    %err_nil:bool = eq.i64 %error %z
+    cbr %err_nil @signal @store_error
+  block @store_error
+    %sn_eret:i64 = str.ptr @sel_retain
+    %sel_eret:i64 = call @objc::sel_registerName(%sn_eret)
+    %err_ret:i64 = call @objc::objc_msg0(%error, %sel_eret)
+    field.store @HttpResponse.error %out_resp %err_ret
+    br @signal
+  block @signal
+    %woke:i64 = call @gcd::dispatch_semaphore_signal(%sema)
+    ret.void
+end
+
+pub fn @http_url_from_cstr(%url_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %u_nil:bool = eq.i64 %url_cstr %z
+    cbr %u_nil @ret_nil @make_nsstr
+  block @make_nsstr
+    %ns_str:i64 = call @objc::objc_nsstring(%url_cstr)
+    %s_nil:bool = eq.i64 %ns_str %z
+    cbr %s_nil @ret_nil @make_url
+  block @make_url
+    %cn:i64 = str.ptr @cls_nsurl
+    %cls:i64 = call @foundation_get_class(%cn)
+    %sn:i64 = str.ptr @sel_url_with_string
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %url:i64 = call @objc::objc_msg1(%cls, %sel, %ns_str)
+    ret.i64 %url
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @http_shared_session() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nsurlsession
+    %cls:i64 = call @foundation_get_class(%cn)
+    %sn:i64 = str.ptr @sel_shared_session
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %sess:i64 = call @objc::objc_msg0(%cls, %sel)
+    ret.i64 %sess
+end
+
+pub fn @http_get_sync(%url_cstr:i64, %out_resp:i64) -> bool eff[io]
+  block @entry
+    %ctx:i64 = stack.alloc.struct @HttpCtx
+    %block:i64 = stack.alloc.struct @blk::Block1
+    %z:i64 = const.i64 0
+    %out_nil:bool = eq.i64 %out_resp %z
+    cbr %out_nil @ret_false @init_resp
+  block @init_resp
+    call.void @http_response_zero(%out_resp)
+    %u_nil:bool = eq.i64 %url_cstr %z
+    cbr %u_nil @ret_false @make_url
+  block @make_url
+    %url:i64 = call @http_url_from_cstr(%url_cstr)
+    %url_nil:bool = eq.i64 %url %z
+    cbr %url_nil @ret_false @get_session
+  block @get_session
+    %sess:i64 = call @http_shared_session()
+    %sess_nil:bool = eq.i64 %sess %z
+    cbr %sess_nil @ret_false @make_sema
+  block @make_sema
+    %sema:i64 = call @gcd::dispatch_semaphore_create(%z)
+    %sema_nil:bool = eq.i64 %sema %z
+    cbr %sema_nil @ret_false @start_task
+  block @start_task
+    field.store @HttpCtx.out_resp %ctx %out_resp
+    field.store @HttpCtx.sema %ctx %sema
+    %inv:i64 = fn.ptr @http_completion_invoke
+    call.void @blk::block1_init_stack(%block, %inv, %ctx)
+    %sn_dt:i64 = str.ptr @sel_data_task_with_url
+    %sel_dt:i64 = call @objc::sel_registerName(%sn_dt)
+    %task:i64 = call @objc::objc_msg2(%sess, %sel_dt, %url, %block)
+    %task_nil:bool = eq.i64 %task %z
+    cbr %task_nil @fail_release_sema @resume_and_wait
+  block @resume_and_wait
+    %sn_res:i64 = str.ptr @sel_resume
+    %sel_res:i64 = call @objc::sel_registerName(%sn_res)
+    call.void @objc::objc_msg_void0(%task, %sel_res)
+    %wait_rc:i64 = call @gcd::gcd_wait_forever(%sema)
+    call.void @gcd::gcd_release(%sema)
+    %err:i64 = field.load @HttpResponse.error %out_resp
+    %ok:bool = eq.i64 %err %z
+    ret.bool %ok
+  block @fail_release_sema
+    call.void @gcd::gcd_release(%sema)
+    br @ret_false
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @http_response_release(%resp:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %r_nil:bool = eq.i64 %resp %z
+    cbr %r_nil @done @check_data
+  block @check_data
+    %data:i64 = field.load @HttpResponse.data %resp
+    %d_nil:bool = eq.i64 %data %z
+    cbr %d_nil @check_error @rel_data
+  block @rel_data
+    call.void @objc::objc_release(%data)
+    br @check_error
+  block @check_error
+    %err:i64 = field.load @HttpResponse.error %resp
+    %e_nil:bool = eq.i64 %err %z
+    cbr %e_nil @zero_fields @rel_error
+  block @rel_error
+    call.void @objc::objc_release(%err)
+    br @zero_fields
+  block @zero_fields
+    call.void @http_response_zero(%resp)
+    br @done
+  block @done
+    ret.void
+end

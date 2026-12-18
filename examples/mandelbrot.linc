@@ -1,0 +1,177 @@
+module mandelbrot_ascii
+
+const @banner:str = "=== Mandelbrot Set (pure linc -> direct ARM64 Mach-O, zero clang/LLVM) ===\n"
+const @footer1:str = "inside pixels : "
+const @footer2:str = " / 1755\n"
+
+const @c0:str = " "
+const @c1:str = "."
+const @c2:str = ":"
+const @c3:str = "-"
+const @c4:str = "="
+const @c5:str = "+"
+const @c6:str = "*"
+const @c7:str = "#"
+const @c8:str = "@"
+
+# Fixed-point (scale = 1024, 10 fractional bits) Mandelbrot escape iterations [0..32]
+fn @mandel_iter(%cx:i64, %cy:i64) -> i64 eff[pure]
+  pre ge.i64 %cx -4096
+  pre le.i64 %cx 4096
+  pre ge.i64 %cy -4096
+  pre le.i64 %cy 4096
+  post ge.i64 %ret 0
+  post le.i64 %ret 32
+  block @entry
+    %z:i64 = const.i64 0
+    br @loop(%z, %z, %z)
+  block @loop(%zx:i64, %zy:i64, %it:i64)
+    %max_it:i64 = const.i64 32
+    %at_max:bool = ge.i64 %it %max_it
+    cbr %at_max @done(%it) @check_escape(%zx, %zy, %it)
+  block @check_escape(%x:i64, %y:i64, %i:i64)
+    %shift:i64 = const.i64 10
+    %xx_raw:i64 = mul.i64 %x %x
+    %yy_raw:i64 = mul.i64 %y %y
+    %xx:i64 = shr.i64 %xx_raw %shift
+    %yy:i64 = shr.i64 %yy_raw %shift
+    %mag2:i64 = add.i64 %xx %yy
+    %lim:i64 = const.i64 4096
+    %escaped:bool = gt.i64 %mag2 %lim
+    cbr %escaped @done(%i) @step(%x, %y, %xx, %yy, %i)
+  block @step(%sx:i64, %sy:i64, %sxx:i64, %syy:i64, %si:i64)
+    %diff:i64 = sub.i64 %sxx %syy
+    %nx:i64 = add.i64 %diff %cx
+    %xy_raw:i64 = mul.i64 %sx %sy
+    %shift9:i64 = const.i64 9
+    %two_xy:i64 = shr.i64 %xy_raw %shift9
+    %ny:i64 = add.i64 %two_xy %cy
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %si %one
+    br @loop(%nx, %ny, %ni)
+  block @done(%res:i64)
+    ret.i64 %res
+end
+
+fn @put_shade(%it:i64) -> void eff[io]
+  block @entry
+    %t32:i64 = const.i64 32
+    %b8:bool = ge.i64 %it %t32
+    cbr %b8 @p8 @c_7
+  block @p8
+    io.write_str @c8
+    ret.void
+  block @c_7
+    %t20:i64 = const.i64 20
+    %b7:bool = ge.i64 %it %t20
+    cbr %b7 @p7 @c_6
+  block @p7
+    io.write_str @c7
+    ret.void
+  block @c_6
+    %t14:i64 = const.i64 14
+    %b6:bool = ge.i64 %it %t14
+    cbr %b6 @p6 @c_5
+  block @p6
+    io.write_str @c6
+    ret.void
+  block @c_5
+    %t10:i64 = const.i64 10
+    %b5:bool = ge.i64 %it %t10
+    cbr %b5 @p5 @c_4
+  block @p5
+    io.write_str @c5
+    ret.void
+  block @c_4
+    %t7:i64 = const.i64 7
+    %b4:bool = ge.i64 %it %t7
+    cbr %b4 @p4 @c_3
+  block @p4
+    io.write_str @c4
+    ret.void
+  block @c_3
+    %t5:i64 = const.i64 5
+    %b3:bool = ge.i64 %it %t5
+    cbr %b3 @p3 @c_2
+  block @p3
+    io.write_str @c3
+    ret.void
+  block @c_2
+    %t3:i64 = const.i64 3
+    %b2:bool = ge.i64 %it %t3
+    cbr %b2 @p2 @c_1
+  block @p2
+    io.write_str @c2
+    ret.void
+  block @c_1
+    %t1:i64 = const.i64 1
+    %b1:bool = ge.i64 %it %t1
+    cbr %b1 @p1 @p0
+  block @p1
+    io.write_str @c1
+    ret.void
+  block @p0
+    io.write_str @c0
+    ret.void
+end
+
+fn @render_row(%cy:i64) -> i64 eff[io]
+  block @entry
+    %col0:i64 = const.i64 0
+    %in0:i64 = const.i64 0
+    br @col_loop(%col0, %in0)
+  block @col_loop(%col:i64, %inside:i64)
+    %cols:i64 = const.i64 65
+    %done:bool = ge.i64 %col %cols
+    cbr %done @row_end(%inside) @col_body(%col, %inside)
+  block @col_body(%cc:i64, %cin:i64)
+    %x0:i64 = const.i64 -2252
+    %dx:i64 = const.i64 51
+    %off:i64 = mul.i64 %cc %dx
+    %cx:i64 = add.i64 %x0 %off
+    %it:i64 = call @mandel_iter(%cx, %cy)
+    call.void @put_shade(%it)
+    %t32:i64 = const.i64 32
+    %is_in:bool = eq.i64 %it %t32
+    %one:i64 = const.i64 1
+    %zero:i64 = const.i64 0
+    %inc:i64 = select.i64 %is_in %one %zero
+    %nin:i64 = add.i64 %cin %inc
+    %nc:i64 = add.i64 %cc %one
+    br @col_loop(%nc, %nin)
+  block @row_end(%row_inside:i64)
+    io.write_nl
+    ret.i64 %row_inside
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    io.write_str @banner
+    %r0:i64 = const.i64 0
+    %tot0:i64 = const.i64 0
+    br @row_loop(%r0, %tot0)
+  block @row_loop(%row:i64, %total:i64)
+    %rows:i64 = const.i64 27
+    %done:bool = ge.i64 %row %rows
+    cbr %done @finish(%total) @row_body(%row, %total)
+  block @row_body(%cr:i64, %ctot:i64)
+    %y0:i64 = const.i64 -1228
+    %dy:i64 = const.i64 94
+    %off:i64 = mul.i64 %cr %dy
+    %cy:i64 = add.i64 %y0 %off
+    %rin:i64 = call @render_row(%cy)
+    %ntot:i64 = add.i64 %ctot %rin
+    %one:i64 = const.i64 1
+    %nr:i64 = add.i64 %cr %one
+    br @row_loop(%nr, %ntot)
+  block @finish(%final_in:i64)
+    io.write_str @footer1
+    io.write_i64 %final_in
+    io.write_str @footer2
+    %ok:i64 = const.i64 0
+    ret.i64 %ok
+end
+
+test origin_inside call @mandel_iter(0, 0) == 32
+test outside_escapes call @mandel_iter(2048, 2048) == 1
+test minus_one_inside call @mandel_iter(-1024, 0) == 32

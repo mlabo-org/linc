@@ -1,0 +1,188 @@
+module std_array_demo
+
+import "std/result.linc" as res
+
+struct @Vec2
+  x:f64
+  y:f64
+end
+
+struct @MatPacket
+  tag:u8
+  pad_bytes:u8[5]
+  weights:f64[4]
+  pts:@Vec2[3]
+  flags:bool[4]
+end
+
+static @g_pkt:bytes[128]
+static @g_text_raw:bytes[128]
+static @g_text_buf:bytes[32]
+static @g_res:bytes[32]
+
+const @s_hdr:str = "linc-p15:"
+const @s_expected:str = "linc-p15:-9223372036854775808"
+const @s_sep:str = "|"
+
+fn @sum_12_mixed(%a0:i64, %a1:i64, %a2:i64, %a3:i64, %a4:i64, %a5:i64, %a6:i64, %a7:i64, %a8:i64, %a9:i64, %f0:f64, %f1:f64) -> i64 eff[pure]
+  block @entry
+    %s01:i64 = add.i64 %a0 %a1
+    %s23:i64 = add.i64 %a2 %a3
+    %s45:i64 = add.i64 %a4 %a5
+    %s67:i64 = add.i64 %a6 %a7
+    %s89:i64 = add.i64 %a8 %a9
+    %t0:i64 = add.i64 %s01 %s23
+    %t1:i64 = add.i64 %s45 %s67
+    %t2:i64 = add.i64 %t0 %t1
+    %ti:i64 = add.i64 %t2 %s89
+    %fs:f64 = add.f64 %f0 %f1
+    %fi:i64 = f64.to_i64 %fs
+    %out:i64 = add.i64 %ti %fi
+    ret.i64 %out
+end
+
+fn @sum_10_f64(%x0:f64, %x1:f64, %x2:f64, %x3:f64, %x4:f64, %x5:f64, %x6:f64, %x7:f64, %x8:f64, %x9:f64) -> f64 eff[pure]
+  block @entry
+    %a:f64 = add.f64 %x0 %x1
+    %b:f64 = add.f64 %x2 %x3
+    %c:f64 = add.f64 %x4 %x5
+    %d:f64 = add.f64 %x6 %x7
+    %e:f64 = add.f64 %x8 %x9
+    %ab:f64 = add.f64 %a %b
+    %cd:f64 = add.f64 %c %d
+    %abcd:f64 = add.f64 %ab %cd
+    %all:f64 = add.f64 %abcd %e
+    ret.f64 %all
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %pkt:i64 = static.ptr @g_pkt
+    %psz:i64 = struct.size @MatPacket
+    %wlen:i64 = field.len @MatPacket.weights
+    %plen:i64 = field.len @MatPacket.pts
+
+    # Populate inline arrays: f64[4], @Vec2[3], u8[5], bool[4]
+    %i0:i64 = const.i64 0
+    %i1:i64 = const.i64 1
+    %i2:i64 = const.i64 2
+    %i3:i64 = const.i64 3
+
+    %f15:f64 = const.f64 1.5
+    %f25:f64 = const.f64 2.5
+    %f35:f64 = const.f64 3.5
+    %f45:f64 = const.f64 4.5
+    field.elem_store @MatPacket.weights %pkt %i0 %f15
+    field.elem_store @MatPacket.weights %pkt %i1 %f25
+    field.elem_store @MatPacket.weights %pkt %i2 %f35
+    field.elem_store @MatPacket.weights %pkt %i3 %f45
+
+    %p0:i64 = field.elem_ptr @MatPacket.pts %pkt %i0
+    %p1:i64 = field.elem_ptr @MatPacket.pts %pkt %i1
+    %p2:i64 = field.elem_ptr @MatPacket.pts %pkt %i2
+    field.store @Vec2.x %p0 %f15
+    field.store @Vec2.y %p0 %f25
+    field.store @Vec2.x %p1 %f35
+    field.store @Vec2.y %p1 %f45
+    field.store @Vec2.x %p2 %f15
+    field.store @Vec2.y %p2 %f45
+
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    field.elem_store @MatPacket.flags %pkt %i0 %t
+    field.elem_store @MatPacket.flags %pkt %i1 %f
+    field.elem_store @MatPacket.flags %pkt %i2 %t
+
+    # Dynamic loop summing weights and struct-array Vec2 coords
+    %z0:f64 = const.f64 0.0
+    br @sum_w(%i0, %z0)
+  block @sum_w(%wi:i64, %wacc:f64)
+    %wdone:bool = ge.i64 %wi %wlen
+    cbr %wdone @sum_p(%i0, %wacc) @sum_w_body
+  block @sum_w_body
+    %wv:f64 = field.elem_load @MatPacket.weights %pkt %wi
+    %nwacc:f64 = add.f64 %wacc %wv
+    %nwi:i64 = add.i64 %wi %i1
+    br @sum_w(%nwi, %nwacc)
+  block @sum_p(%pi:i64, %pacc:f64)
+    %pdone:bool = ge.i64 %pi %plen
+    cbr %pdone @after_arrays(%pacc) @sum_p_body
+  block @sum_p_body
+    %ep:i64 = field.elem_ptr @MatPacket.pts %pkt %pi
+    %vx:f64 = field.load @Vec2.x %ep
+    %vy:f64 = field.load @Vec2.y %ep
+    %vsum:f64 = add.f64 %vx %vy
+    %npacc:f64 = add.f64 %pacc %vsum
+    %npi:i64 = add.i64 %pi %i1
+    br @sum_p(%npi, %npacc)
+  block @after_arrays(%total_f:f64)
+    %total_i:i64 = f64.to_i64 %total_f
+
+    # Test 12-arg internal call (direct) + 10-f64 internal call (via fn.ptr)
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c3:i64 = const.i64 3
+    %c4:i64 = const.i64 4
+    %c5:i64 = const.i64 5
+    %c6:i64 = const.i64 6
+    %c7:i64 = const.i64 7
+    %c8:i64 = const.i64 8
+    %c9:i64 = const.i64 9
+    %c10:i64 = const.i64 10
+    %s12:i64 = call @sum_12_mixed(%c1, %c2, %c3, %c4, %c5, %c6, %c7, %c8, %c9, %c10, %f15, %f25)
+
+    %fp10:i64 = fn.ptr @sum_10_f64
+    %f10_sum:f64 = call.ptr %fp10(%f15, %f25, %f35, %f45, %f15, %f25, %f35, %f45, %f15, %f25)
+    %f10_i:i64 = f64.to_i64 %f10_sum
+
+    # Test std/result.linc ByteBuf + Result + Slice helpers
+    %bb:i64 = static.ptr @g_text_buf
+    %raw:i64 = static.ptr @g_text_raw
+    %raw_cap:i64 = static.len @g_text_raw
+    call.void @res::buf_init(%bb, %raw, %raw_cap)
+
+    %hp:i64 = str.ptr @s_hdr
+    %hl:i64 = str.len @s_hdr
+    %ok1:bool = call @res::buf_push_bytes(%bb, %hp, %hl)
+    %imin:i64 = const.i64 -9223372036854775808
+    %ok2:bool = call @res::buf_push_i64(%bb, %imin)
+    %ok3:bool = call @res::buf_terminate_nul(%bb)
+
+    %blen:i64 = field.load @res::ByteBuf.len %bb
+    %ep_str:i64 = str.ptr @s_expected
+    %el_str:i64 = str.len @s_expected
+    %eq_ok:bool = call @res::slice_eq(%raw, %blen, %ep_str, %el_str)
+    %colon:i64 = const.i64 58
+    %cpos:i64 = call @res::slice_find_u8(%raw, %blen, %colon)
+
+    %rp:i64 = static.ptr @g_res
+    call.void @res::result_set_ok(%rp, %s12)
+    %r_ok:bool = field.load @res::Result.ok %rp
+    %r_val:i64 = field.load @res::Result.val %rp
+    %fl2:bool = field.elem_load @MatPacket.flags %pkt %i2
+
+    %all_b1:bool = and.bool %ok1 %ok2
+    %all_b2:bool = and.bool %ok3 %eq_ok
+    %all_b3:bool = and.bool %r_ok %fl2
+    %all_b4:bool = and.bool %all_b1 %all_b2
+    %all_ok:bool = and.bool %all_b4 %all_b3
+    %one_i:i64 = const.i64 1
+    %zero_i:i64 = const.i64 0
+    %ok_num:i64 = select.i64 %all_ok %one_i %zero_i
+
+    io.write_i64 %psz
+    io.write_str @s_sep
+    io.write_i64 %total_i
+    io.write_str @s_sep
+    io.write_i64 %r_val
+    io.write_str @s_sep
+    io.write_i64 %f10_i
+    io.write_str @s_sep
+    io.write_i64 %cpos
+    io.write_str @s_sep
+    io.write_i64 %ok_num
+    io.write_str @s_sep
+    io.write_buf %raw %blen
+    io.write_nl
+    ret.i64 %zero_i
+end

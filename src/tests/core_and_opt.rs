@@ -1,0 +1,903 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{self, Command};
+
+use crate::{arm64, frontend, ir, macho, opt, vm};
+
+use super::{check_program_full, run_native_binary, FIB_SRC};
+
+#[test]
+fn test_parse_canon_idempotent() {
+    let p1 = frontend::parse_program(FIB_SRC).expect("parse 1");
+    let c1 = frontend::format_canonical(&p1);
+    let p2 = frontend::parse_program(&c1).expect("parse 2");
+    let c2 = frontend::format_canonical(&p2);
+    assert_eq!(c1, c2, "canonicalizer must be idempotent");
+}
+
+#[test]
+fn test_static_errors_effect_and_ssa() {
+    let bad = r#"
+module bad
+fn @oops(%x:i64) -> i64 eff[pure]
+  block @entry
+    io.write_i64 %x
+    %x:i64 = const.i64 1
+    ret.i64 %x
+end
+"#;
+    let prog = frontend::parse_program(bad).expect("parse bad");
+    let rep = check_program_full(&prog);
+    let codes: Vec<&str> = rep.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(codes.contains(&"E_EFFECT_VIOLATION"), "got {:?}", codes);
+    assert!(codes.contains(&"E_SSA_REDEF"), "got {:?}", codes);
+}
+
+#[test]
+fn test_boundary_counterexample_div_zero() {
+    let bad = r#"
+module bad_div
+fn @inv(%x:i64) -> i64 eff[pure]
+  block @entry
+    %k:i64 = const.i64 100
+    %r:i64 = div.i64 %k %x
+    ret.i64 %r
+end
+"#;
+    let prog = frontend::parse_program(bad).expect("parse bad_div");
+    let rep = check_program_full(&prog);
+    assert_eq!(rep.diagnostics.len(), 1);
+    assert_eq!(rep.diagnostics[0].code, "E_CONTRACT_COUNTEREXAMPLE");
+    assert_eq!(rep.diagnostics[0].counterexample.as_deref(), Some("@inv(0)"));
+}
+
+#[test]
+fn test_arm64_native_matches_vm() {
+    let prog = frontend::parse_program(FIB_SRC).expect("parse fib");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    assert_eq!(rep.tests_passed, 3);
+
+    let (vm_code, vm_out) = vm::run_main(&prog).expect("vm run");
+    assert_eq!(vm_code, 55);
+    assert_eq!(vm_out, "fib(10)=55\n");
+
+    let opt_prog = opt::optimize_program(&prog);
+    let img = arm64::compile_program(&opt_prog).expect("arm64 compile");
+    let mut out_path = env::temp_dir();
+    out_path.push(format!("linc_test_fib_{}", process::id()));
+    macho::write_macho_arm64(&out_path, &img.bytes, img.bss_size).expect("write macho");
+
+    let (nat_code, nat_out) = run_native_binary(&out_path).expect("run native");
+    let _ = fs::remove_file(&out_path);
+
+    assert_eq!(nat_code, 55);
+    assert_eq!(nat_out, "fib(10)=55\n");
+}
+
+#[test]
+fn test_negative_and_i64_min_printing_and_recursion() {
+    let src = r#"
+module edge_test
+
+const @sep:str = ","
+
+fn @fact(%n:i64) -> i64 eff[pure]
+  pre ge.i64 %n 0
+  pre le.i64 %n 20
+  post ge.i64 %ret 1
+  block @entry
+    %one:i64 = const.i64 1
+    %le1:bool = le.i64 %n %one
+    cbr %le1 @base @rec
+  block @base
+    %r1:i64 = const.i64 1
+    ret.i64 %r1
+  block @rec
+    %d:i64 = const.i64 1
+    %n1:i64 = sub.i64 %n %d
+    %sub:i64 = call @fact(%n1)
+    %prod:i64 = mul.i64 %n %sub
+    ret.i64 %prod
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %neg:i64 = const.i64 -12345
+    %min:i64 = const.i64 -9223372036854775808
+    %five:i64 = const.i64 5
+    %f5:i64 = call @fact(%five)
+    io.write_i64 %z
+    io.write_str @sep
+    io.write_i64 %neg
+    io.write_str @sep
+    io.write_i64 %min
+    io.write_str @sep
+    io.write_i64 %f5
+    io.write_nl
+    ret.i64 %f5
+end
+
+test fact5 call @fact(5) == 120
+"#;
+    let prog = frontend::parse_program(src).expect("parse edge");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+
+    let (vm_code, vm_out) = vm::run_main(&prog).expect("vm");
+    let opt_prog = opt::optimize_program(&prog);
+    let img = arm64::compile_program(&opt_prog).expect("arm64");
+    let mut out_path = env::temp_dir();
+    out_path.push(format!("linc_test_edge_{}", process::id()));
+    macho::write_macho_arm64(&out_path, &img.bytes, img.bss_size).expect("macho");
+    let (nat_code, nat_out) = run_native_binary(&out_path).expect("run native");
+    let _ = fs::remove_file(&out_path);
+
+    assert_eq!(vm_code, 120);
+    assert_eq!(nat_code, 120);
+    assert_eq!(vm_out, "0,-12345,-9223372036854775808,120\n");
+    assert_eq!(nat_out, vm_out);
+}
+
+#[test]
+fn test_optimizer_tco_inline_and_cycle_moves_native() {
+    let src = r#"
+module opt_stress
+
+const @eq:str = "="
+
+fn @add_mul(%a:i64, %b:i64, %c:i64) -> i64 eff[pure]
+  block @entry
+    %p:i64 = mul.i64 %a %b
+    %s:i64 = add.i64 %p %c
+    ret.i64 %s
+end
+
+# Self-tail-recursive GCD (exercises TCO + parallel cycle swap %b -> %a, %r -> %b)
+fn @gcd(%a:i64, %b:i64) -> i64 eff[pure]
+  pre ge.i64 %a 0
+  pre ge.i64 %b 0
+  block @entry
+    %z:i64 = const.i64 0
+    %is0:bool = eq.i64 %b %z
+    cbr %is0 @done @step
+  block @done
+    ret.i64 %a
+  block @step
+    %r:i64 = rem.i64 %a %b
+    %res:i64 = call @gcd(%b, %r)
+    ret.i64 %res
+end
+
+# Explicit swap cycle in block args
+fn @swap_loop(%x:i64, %y:i64, %n:i64) -> i64 eff[pure]
+  pre ge.i64 %n 0
+  block @entry
+    br @lp(%x, %y, %n)
+  block @lp(%a:i64, %b:i64, %k:i64)
+    %z:i64 = const.i64 0
+    %done:bool = le.i64 %k %z
+    cbr %done @out(%a) @body(%a, %b, %k)
+  block @body(%ca:i64, %cb:i64, %ck:i64)
+    %one:i64 = const.i64 1
+    %nk:i64 = sub.i64 %ck %one
+    br @lp(%cb, %ca, %nk)
+  block @out(%ans:i64)
+    ret.i64 %ans
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %x:i64 = const.i64 1071
+    %y:i64 = const.i64 462
+    %g:i64 = call @gcd(%x, %y)
+    %m:i64 = call @add_mul(%g, %g, %g)
+    %ten:i64 = const.i64 10
+    %twenty:i64 = const.i64 20
+    %three:i64 = const.i64 3
+    %sw:i64 = call @swap_loop(%ten, %twenty, %three)
+    %tot:i64 = add.i64 %m %sw
+    io.write_i64 %g
+    io.write_str @eq
+    io.write_i64 %tot
+    io.write_nl
+    ret.i64 %g
+end
+
+test gcd_basic call @gcd(1071, 462) == 21
+test swap3 call @swap_loop(10, 20, 3) == 20
+"#;
+    let prog = frontend::parse_program(src).expect("parse opt_stress");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "orig diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt diags: {:?}", opt_rep.diagnostics);
+
+    let (vm_code, vm_out) = vm::run_main(&prog).expect("vm orig");
+    let (opt_vm_code, opt_vm_out) = vm::run_main(&opt_prog).expect("vm opt");
+    assert_eq!(vm_code, opt_vm_code);
+    assert_eq!(vm_out, opt_vm_out);
+
+    let img = arm64::compile_program(&opt_prog).expect("arm64");
+    let mut out_path = env::temp_dir();
+    out_path.push(format!("linc_test_opt_{}", process::id()));
+    macho::write_macho_arm64(&out_path, &img.bytes, img.bss_size).expect("macho");
+    let (nat_code, nat_out) = run_native_binary(&out_path).expect("run native");
+    let _ = fs::remove_file(&out_path);
+
+    assert_eq!(nat_code, 21);
+    assert_eq!(nat_out, vm_out);
+}
+
+#[test]
+fn test_phase20_dse_f64_const_fold_fmov_imm_fcmp_zero_and_lit_pool() {
+    let src = r#"module phase20_opt_fp
+struct @Box
+  a:i64
+  b:i64
+end
+
+static @g_box:bytes[32]
+const @sep:str = "|"
+
+fn @observe(%p:i64) -> i64 eff[io]
+  block @entry
+    %v:i64 = field.load @Box.a %p
+    ret.i64 %v
+end
+
+fn @dse_check(%p:i64, %alias:i64) -> i64 eff[io]
+  block @entry
+    %c1:i64 = const.i64 111
+    %c2:i64 = const.i64 222
+    %c3:i64 = const.i64 333
+    %c4:i64 = const.i64 444
+    %c5:i64 = const.i64 555
+    # Dead store to @Box.a overwritten across non-overlapping @Box.b store -> MUST be eliminated!
+    field.store @Box.a %p %c1
+    field.store @Box.b %p %c2
+    field.store @Box.a %p %c3
+    # Store observed by @observe call -> MUST be preserved!
+    %obs:i64 = call @observe(%p)
+    # Store observed by aliased load -> MUST be preserved!
+    field.store @Box.a %p %c4
+    %al:i64 = field.load @Box.a %alias
+    field.store @Box.a %p %c5
+    %fin:i64 = field.load @Box.a %p
+    %s1:i64 = add.i64 %obs %al
+    %s2:i64 = add.i64 %s1 %fin
+    ret.i64 %s2
+end
+
+fn @fp_const_and_cmp(%x:f64) -> i64 eff[pure]
+  block @entry
+    %z:f64 = const.f64 0.0
+    %f1:f64 = const.f64 1.0
+    %f28:f64 = const.f64 28.0
+    %rad:f64 = const.f64 0.95
+    # Compile-time foldable f64 constants (1.0 / 0.95, sqrt(4.0), fma)
+    %inv_rad:f64 = div.f64 %f1 %rad
+    %f4:f64 = const.f64 4.0
+    %sq4:f64 = sqrt.f64 %f4
+    %k_lit:f64 = const.f64 3.141592653589793
+    %gtz:bool = gt.f64 %x %z
+    %s0:f64 = fma.f64 %x %inv_rad %k_lit
+    %s1:f64 = add.f64 %s0 %sq4
+    %s2:f64 = add.f64 %s1 %f28
+    %sel:f64 = select.f64 %gtz %s2 %f28
+    %f100:f64 = const.f64 100.0
+    %sc:f64 = mul.f64 %sel %f100
+    %out:i64 = f64.to_i64 %sc
+    ret.i64 %out
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %p:i64 = static.ptr @g_box
+    %d:i64 = call @dse_check(%p, %p)
+    %x1:f64 = const.f64 1.9
+    %x2:f64 = const.f64 -0.5
+    %fp1:i64 = call @fp_const_and_cmp(%x1)
+    %fp2:i64 = call @fp_const_and_cmp(%x2)
+    io.write_i64 %d
+    io.write_str @sep
+    io.write_i64 %fp1
+    io.write_str @sep
+    io.write_i64 %fp2
+    io.write_nl
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let prog = frontend::parse_program(src).expect("parse phase20");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "phase20 diags: {:?}", rep.diagnostics);
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm phase20");
+    assert_eq!(vm_c, 0);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt phase20 diags: {:?}", opt_rep.diagnostics);
+
+    // 1. Verify DSE eliminated the overwritten @Box.a store (%c1) in @dse_check (4 stores -> 3 stores)
+    let f_dse = opt_prog.functions.iter().find(|f| f.name == "dse_check").expect("dse_check");
+    let store_cnt: usize = f_dse
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter(|i| matches!(i.kind, ir::InstKind::FieldStore { .. }))
+        .count();
+    assert_eq!(store_cnt, 3, "expected DSE to leave 3 stores in @dse_check, found {}", store_cnt);
+
+    // 2. Verify IEEE-754 f64 constant folding eliminated div.f64 and sqrt.f64 in @fp_const_and_cmp
+    let f_fp = opt_prog.functions.iter().find(|f| f.name == "fp_const_and_cmp").expect("fp_const_and_cmp");
+    let has_div_or_sqrt = f_fp.blocks.iter().flat_map(|b| b.insts.iter()).any(|i| {
+        matches!(
+            i.kind,
+            ir::InstKind::BinF64 { op: ir::BinOpF64::Div, .. }
+                | ir::InstKind::UnaryF64 { op: ir::UnaryOpF64::Sqrt, .. }
+        )
+    });
+    assert!(!has_div_or_sqrt, "expected f64 constant folding to eliminate div.f64/sqrt.f64");
+
+    // 3. Compile both opt & noopt, verify exact VM == native parity, and check Apple `otool -tV`
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile phase20");
+        let mut bin = env::temp_dir();
+        bin.push(format!("linc_test_phase20_{}_{}", tag, process::id()));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho phase20");
+
+        if tag == "noopt" {
+            // On uninlined @fp_const_and_cmp, verify real ARM64 fmov #imm8, fcmp #0.0, and ldr d literal encodings!
+            let dis = Command::new("/usr/bin/otool")
+                .args(["-tV", bin.to_str().unwrap()])
+                .output()
+                .expect("otool");
+            assert!(dis.status.success());
+            let txt = String::from_utf8_lossy(&dis.stdout);
+            assert!(txt.contains("fmov\td") && txt.contains("#28.00000000"), "missing fmov #28.0 in otool");
+            assert!(txt.contains("fcmp\td") && txt.contains("#0.0"), "missing fcmp #0.0 in otool");
+            assert!(txt.contains("ldr\td"), "missing ldr d literal in otool");
+        }
+
+        let (nc, no) = run_native_binary(&bin).expect("run phase20 native");
+        let _ = fs::remove_file(&bin);
+        assert_eq!(nc, 0, "phase20 exit != 0 ({})", tag);
+        assert_eq!(no, vm_o, "phase20 stdout mismatch ({})", tag);
+    }
+}
+
+#[test]
+fn test_phase26_std_mem_str_tier0_vm_native_parity() {
+    let entry = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/std_tier0_demo.linc");
+    let prog = frontend::load_program_from_file(&entry).expect("load std_tier0_demo");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "std_tier0_demo diags: {:?}", rep.diagnostics);
+
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm std_tier0_demo");
+    assert_eq!(vm_c, 0);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt std_tier0_demo diags: {:?}", opt_rep.diagnostics);
+    let (ovm_c, ovm_o) = vm::run_main(&opt_prog).expect("vm opt std_tier0_demo");
+    assert_eq!(ovm_c, vm_c);
+    assert_eq!(ovm_o, vm_o);
+
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile std_tier0_demo");
+        let mut bin = env::temp_dir();
+        bin.push(format!("linc_test_p26_tier0_{}_{}", tag, process::id()));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho std_tier0_demo");
+        let (nc, no) = run_native_binary(&bin).expect("run std_tier0_demo native");
+        let _ = fs::remove_file(&bin);
+        assert_eq!(nc, 0, "std_tier0_demo exit != 0 ({})", tag);
+        assert_eq!(no, vm_o, "std_tier0_demo stdout mismatch ({})", tag);
+    }
+}
+
+#[test]
+fn test_phase28_std_str_float_and_atomic_queue_vm_parity() {
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_p28_str_q_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir p28 str_q");
+    let entry = dir.join("main.linc");
+
+    let src = r#"module p28_str_q
+
+import "std/result.linc" as res
+import "std/str.linc" as s
+import "std/sync.linc" as sync
+
+const @s_f64_pos:str = "12.5"
+const @s_f64_neg_exp:str = "-3.25e+2"
+const @s_f32_val:str = "1.5"
+const @s_bad:str = "12.3.4"
+const @sep:str = "|"
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c3:i64 = const.i64 3
+    %c4:i64 = const.i64 4
+
+    # 1. All stack.alloc / stack.alloc.struct at top of @entry
+    %r1:i64 = stack.alloc.struct @res::Result
+    %r2:i64 = stack.alloc.struct @res::Result
+    %r3:i64 = stack.alloc.struct @res::Result
+    %r4:i64 = stack.alloc.struct @res::Result
+    %mem:i64 = stack.alloc 128 8
+    %bb:i64 = stack.alloc.struct @res::ByteBuf
+    %q:i64 = stack.alloc.struct @sync::AtomicQueue
+    %qbuf:i64 = stack.alloc 32 8
+    %out_v:i64 = stack.alloc 8 8
+
+    %p1:i64 = str.ptr @s_f64_pos
+    %l1:i64 = str.len @s_f64_pos
+    call.void @s::str_parse_f64(%p1, %l1, %r1)
+    %ok1:bool = field.load @res::Result.ok %r1
+    %bits1:i64 = field.load @res::Result.val %r1
+
+    %p2:i64 = str.ptr @s_f64_neg_exp
+    %l2:i64 = str.len @s_f64_neg_exp
+    call.void @s::str_parse_f64(%p2, %l2, %r2)
+    %ok2:bool = field.load @res::Result.ok %r2
+    %bits2:i64 = field.load @res::Result.val %r2
+    %v2:f64 = f64.from_bits %bits2
+    %v2_i:i64 = f64.to_i64 %v2
+
+    %p3:i64 = str.ptr @s_f32_val
+    %l3:i64 = str.len @s_f32_val
+    call.void @s::str_parse_f32(%p3, %l3, %r3)
+    %ok3:bool = field.load @res::Result.ok %r3
+    %bits3:i64 = field.load @res::Result.val %r3
+
+    %p4:i64 = str.ptr @s_bad
+    %l4:i64 = str.len @s_bad
+    call.void @s::str_parse_f64(%p4, %l4, %r4)
+    %ok4:bool = field.load @res::Result.ok %r4
+
+    %i_ok1:i64 = call @b2i(%ok1)
+    %i_ok2:i64 = call @b2i(%ok2)
+    %i_ok3:i64 = call @b2i(%ok3)
+    %i_ok4:i64 = call @b2i(%ok4)
+
+    io.write_i64 %i_ok1
+    io.write_str @sep
+    io.write_i64 %bits1
+    io.write_str @sep
+    io.write_i64 %i_ok2
+    io.write_str @sep
+    io.write_i64 %v2_i
+    io.write_str @sep
+    io.write_i64 %i_ok3
+    io.write_str @sep
+    io.write_i64 %bits3
+    io.write_str @sep
+    io.write_i64 %i_ok4
+    io.write_nl
+
+    # 2. str_format_f64 & str_format_f32 (negative, rounding, -0.0, NaN, Inf, -Inf)
+    %c128:i64 = const.i64 128
+    call.void @res::buf_init(%bb, %mem, %c128)
+
+    %f_neg:f64 = const.f64 -1.25
+    %fmt1:bool = call @s::str_format_f64(%bb, %f_neg, %c2)
+    %pipe_ch:i64 = const.i64 124
+    %sp1:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %f_rnd:f64 = const.f64 2.5
+    %fmt2:bool = call @s::str_format_f64(%bb, %f_rnd, %z)
+    %sp2:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %neg0_bits:i64 = const.i64 -9223372036854775808
+    %f_neg0:f64 = f64.from_bits %neg0_bits
+    %fmt3:bool = call @s::str_format_f64(%bb, %f_neg0, %c1)
+    %sp3:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %nan_bits:i64 = const.i64 9221120237041090560
+    %f_nan:f64 = f64.from_bits %nan_bits
+    %fmt4:bool = call @s::str_format_f64(%bb, %f_nan, %c2)
+    %sp4:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %inf_bits:i64 = const.i64 9218868437227405312
+    %f_inf:f64 = f64.from_bits %inf_bits
+    %fmt5:bool = call @s::str_format_f64(%bb, %f_inf, %c2)
+    %sp5:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %ninf_bits:i64 = const.i64 -4503599627370496
+    %f_ninf:f64 = f64.from_bits %ninf_bits
+    %fmt6:bool = call @s::str_format_f64(%bb, %f_ninf, %c2)
+    %sp6:bool = call @res::buf_push_u8(%bb, %pipe_ch)
+
+    %f32_v:f32 = const.f32 3.75
+    %fmt7:bool = call @s::str_format_f32(%bb, %f32_v, %c2)
+
+    %bb_len:i64 = field.load @res::ByteBuf.len %bb
+    io.write_buf %mem %bb_len
+    io.write_nl
+
+    # 3. @AtomicQueue: invalid init, push/full, pop/empty, wrap-around FIFO
+    %bad_init:bool = call @sync::queue_init(%q, %qbuf, %c3)
+    %ok_init:bool = call @sync::queue_init(%q, %qbuf, %c4)
+    %empty_pop:bool = call @sync::queue_try_pop(%q, %out_v)
+
+    %v10:i64 = const.i64 10
+    %v20:i64 = const.i64 20
+    %v30:i64 = const.i64 30
+    %v40:i64 = const.i64 40
+    %v50:i64 = const.i64 50
+    %v60:i64 = const.i64 60
+
+    %pu1:bool = call @sync::queue_try_push(%q, %v10)
+    %pu2:bool = call @sync::queue_try_push(%q, %v20)
+    %pu3:bool = call @sync::queue_try_push(%q, %v30)
+    %pu4:bool = call @sync::queue_try_push(%q, %v40)
+    %pu_full:bool = call @sync::queue_try_push(%q, %v50)
+    %qlen_full:i64 = call @sync::queue_len(%q)
+
+    %po1:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got1:i64 = mem.load.i64 %out_v %z
+    %po2:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got2:i64 = mem.load.i64 %out_v %z
+
+    # Wrap-around pushes
+    %pu5:bool = call @sync::queue_try_push(%q, %v50)
+    %pu6:bool = call @sync::queue_try_push(%q, %v60)
+    %qlen_wrap:i64 = call @sync::queue_len(%q)
+
+    %po3:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got3:i64 = mem.load.i64 %out_v %z
+    %po4:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got4:i64 = mem.load.i64 %out_v %z
+    %po5:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got5:i64 = mem.load.i64 %out_v %z
+    %po6:bool = call @sync::queue_try_pop(%q, %out_v)
+    %got6:i64 = mem.load.i64 %out_v %z
+    %qlen_end:i64 = call @sync::queue_len(%q)
+
+    %ibad:i64 = call @b2i(%bad_init)
+    %iok:i64 = call @b2i(%ok_init)
+    %iempt:i64 = call @b2i(%empty_pop)
+    %ifull:i64 = call @b2i(%pu_full)
+    %sum_a:i64 = add.i64 %got1 %got2
+    %sum_b:i64 = add.i64 %got3 %got4
+    %sum_c:i64 = add.i64 %got5 %got6
+    %sum_ab:i64 = add.i64 %sum_a %sum_b
+    %sum_all:i64 = add.i64 %sum_ab %sum_c
+
+    io.write_i64 %ibad
+    io.write_str @sep
+    io.write_i64 %iok
+    io.write_str @sep
+    io.write_i64 %iempt
+    io.write_str @sep
+    io.write_i64 %ifull
+    io.write_str @sep
+    io.write_i64 %qlen_full
+    io.write_str @sep
+    io.write_i64 %qlen_wrap
+    io.write_str @sep
+    io.write_i64 %qlen_end
+    io.write_str @sep
+    io.write_i64 %sum_all
+    io.write_nl
+
+    ret.i64 %z
+end
+"#;
+
+    fs::write(&entry, src).expect("write p28 str_q main");
+    let prog = frontend::load_program_from_file(&entry).expect("load p28 str_q");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "p28 str_q diags: {:?}", rep.diagnostics);
+
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm p28 str_q");
+    assert_eq!(vm_c, 0);
+    // 12.5_f64.to_bits() = 0x4029000000000000 = 4623225021330128896
+    // 1.5_f32.to_bits()  = 0x3fc00000         = 1069547520
+    let expected = format!(
+        "1|{}|1|-325|1|{}|0\n-1.25|3|-0.0|NaN|Inf|-Inf|3.75\n0|1|0|0|4|4|0|210\n",
+        12.5_f64.to_bits() as i64,
+        1.5_f32.to_bits() as i64
+    );
+    assert_eq!(vm_o, expected, "unexpected p28 str_q VM output");
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt p28 str_q diags: {:?}", opt_rep.diagnostics);
+    let (ovm_c, ovm_o) = vm::run_main(&opt_prog).expect("vm opt p28 str_q");
+    assert_eq!(ovm_c, 0);
+    assert_eq!(ovm_o, expected);
+
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile p28 str_q");
+        let bin = dir.join(format!("p28_str_q_{}", tag));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho p28 str_q");
+        let (nc, no) = run_native_binary(&bin).expect("run p28 str_q native");
+        assert_eq!(nc, 0, "p28 str_q exit != 0 ({})", tag);
+        assert_eq!(no, expected, "p28 str_q stdout mismatch ({})", tag);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_loop_f64_const_hoist_and_closed_chain_licm() {
+    let src = r#"module loop_fp_const_chain
+fn @kernel(%n:i64, %y:f64) -> i64 eff[pure]
+  block @entry
+    %z:i64 = const.i64 0
+    %acc0:i64 = const.i64 0
+    br @loop(%z, %acc0)
+  block @loop(%i:i64, %acc:i64)
+    %done:bool = ge.i64 %i %n
+    cbr %done @exit(%acc) @body
+  block @body
+    %c1:i64 = const.i64 1
+    %mask:i64 = and.i64 %i %c1
+    %z0:i64 = const.i64 0
+    %is_even:bool = eq.i64 %mask %z0
+    cbr %is_even @even @odd
+  block @even
+    %k_a:f64 = const.f64 0.5
+    %k_b:f64 = const.f64 1.0
+    %k_c:f64 = const.f64 255.0
+    %k_d:f64 = const.f64 0.25
+    %t0:f64 = fma.f64 %y %k_a %k_d
+    %t1:f64 = mul.f64 %t0 %k_b
+    %t2:f64 = add.f64 %t1 %k_a
+    %t3:f64 = mul.f64 %t2 %k_c
+    %iv:i64 = f64.to_i64 %t3
+    %sh:i64 = const.i64 8
+    %pk:i64 = shl.i64 %iv %sh
+    %tag:i64 = const.i64 17
+    %res_e:i64 = or.i64 %pk %tag
+    br @join(%res_e)
+  block @odd
+    %k_one_dup:f64 = const.f64 1.0
+    %fi:f64 = f64.from_i64 %i
+    %s:f64 = add.f64 %fi %k_one_dup
+    %res_o:i64 = f64.to_i64 %s
+    br @join(%res_o)
+  block @join(%v:i64)
+    %nacc:i64 = add.i64 %acc %v
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    br @loop(%ni, %nacc)
+  block @exit(%out:i64)
+    ret.i64 %out
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %n:i64 = const.i64 16
+    %y:f64 = const.f64 0.75
+    %r:i64 = call @kernel(%n, %y)
+    io.write_i64 %r
+    io.write_nl
+    %n0:i64 = const.i64 0
+    %r0:i64 = call @kernel(%n0, %y)
+    io.write_i64 %r0
+    io.write_nl
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let prog = crate::frontend::parse_program(src).expect("parse loop_fp_const_chain");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm noopt");
+    assert_eq!(vm_c, 0);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt diags: {:?}", opt_rep.diagnostics);
+    let (ovm_c, ovm_o) = vm::run_main(&opt_prog).expect("vm opt");
+    assert_eq!(ovm_c, 0);
+    assert_eq!(ovm_o, vm_o);
+
+    // Duplicate `const.f64 1.0` inside @kernel must be deduplicated to @entry (0 outside block 0).
+    let kfn = opt_prog.functions.iter().find(|f| f.name == "kernel").expect("kernel");
+    let one_bits = 1.0_f64.to_bits();
+    let outside_entry_ones = kfn.blocks[1..]
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter(|i| matches!(i.kind, crate::ir::InstKind::ConstF64 { bits, .. } if bits == one_bits))
+        .count();
+    assert_eq!(outside_entry_ones, 0, "expected const.f64 1.0 hoisted to @entry");
+
+    // Closed invariant chain in @even (7 compute ops -> 1 GPR) must be hoisted out of the loop.
+    let outside_entry_fmas = kfn.blocks[1..]
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter(|i| matches!(i.kind, crate::ir::InstKind::FmaF64 { .. }))
+        .count();
+    assert_eq!(outside_entry_fmas, 0, "expected invariant @even chain hoisted out of loop");
+
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_fp_chain_{}", process::id()));
+    let _ = fs::create_dir_all(&dir);
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile loop_fp_const_chain");
+        let bin = dir.join(format!("fp_chain_{}", tag));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho loop_fp_const_chain");
+        let (nc, no) = run_native_binary(&bin).expect("run loop_fp_const_chain native");
+        assert_eq!(nc, 0, "exit != 0 ({})", tag);
+        assert_eq!(no, vm_o, "stdout mismatch ({})", tag);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_shifted_orr_and_orr_bitmask_imm64() {
+    let src = r#"module orr_pack_test
+fn @pack(%r:i64, %g:i64, %b:i64) -> i64 eff[pure]
+  block @entry
+    %s8:i64 = const.i64 8
+    %s16:i64 = const.i64 16
+    %gs:i64 = shl.i64 %g %s8
+    %bs:i64 = shl.i64 %b %s16
+    %rg:i64 = or.i64 %r %gs
+    %rgb:i64 = or.i64 %rg %bs
+    %a:i64 = const.i64 4278190080
+    %rgba:i64 = or.i64 %rgb %a
+    ret.i64 %rgba
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %r:i64 = const.i64 18
+    %g:i64 = const.i64 52
+    %b:i64 = const.i64 86
+    %p:i64 = call @pack(%r, %g, %b)
+    io.write_i64 %p
+    io.write_nl
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let prog = crate::frontend::parse_program(src).expect("parse orr_pack_test");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm orr_pack_test");
+    assert_eq!(vm_c, 0);
+
+    let img = arm64::compile_program(&prog).expect("compile orr_pack_test");
+    let mut bin = env::temp_dir();
+    bin.push(format!("linc_test_orr_pack_{}", process::id()));
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+        .expect("macho orr_pack_test");
+    let dis = Command::new("/usr/bin/otool")
+        .args(["-tV", bin.to_str().unwrap()])
+        .output()
+        .expect("otool orr_pack_test");
+    assert!(dis.status.success());
+    let txt = String::from_utf8_lossy(&dis.stdout);
+    assert!(txt.contains("orr\tx") && txt.contains("lsl #8"), "missing shifted orr in:\n{}", txt);
+    assert!(txt.contains("#0xff000000"), "missing orr #0xff000000 imm in:\n{}", txt);
+    let (nc, no) = run_native_binary(&bin).expect("run orr_pack_test native");
+    let _ = fs::remove_file(&bin);
+    assert_eq!(nc, 0);
+    assert_eq!(no, vm_o);
+}
+
+#[test]
+fn test_fccmp_and_tail_dup_loop_latch() {
+    let src = r#"module fccmp_taildup_test
+static @g_buf:bytes[64]
+
+fn @score(%n:i64, %a:f64, %b:f64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f0:f64 = const.f64 0.0
+    %p:i64 = static.ptr @g_buf
+    br @loop(%z, %f0)
+  block @loop(%i:i64, %acc:f64)
+    %done:bool = ge.i64 %i %n
+    cbr %done @exit(%acc) @body
+  block @body
+    %c1:i64 = const.i64 1
+    %m:i64 = and.i64 %i %c1
+    %z0:i64 = const.i64 0
+    %even:bool = eq.i64 %m %z0
+    cbr %even @even_arm @odd_arm
+  block @even_arm
+    %fi:f64 = f64.from_i64 %i
+    %va:f64 = sub.f64 %a %fi
+    %vb:f64 = add.f64 %b %fi
+    %z_f:f64 = const.f64 0.0
+    %lt:bool = lt.f64 %va %z_f
+    %gt:bool = gt.f64 %vb %z_f
+    %both:bool = and.bool %lt %gt
+    %v_hi:f64 = const.f64 3.5
+    %v_lo:f64 = const.f64 1.25
+    %pick:f64 = select.f64 %both %v_hi %v_lo
+    mem.store.i64 %p %z %i
+    br @join(%pick)
+  block @odd_arm
+    %c8:i64 = const.i64 8
+    mem.store.i64 %p %c8 %i
+    %fo:f64 = f64.from_i64 %i
+    br @join(%fo)
+  block @join(%delta:f64)
+    %nacc:f64 = add.f64 %acc %delta
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    br @loop(%ni, %nacc)
+  block @exit(%out:f64)
+    %r:i64 = f64.to_i64 %out
+    ret.i64 %r
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %n:i64 = const.i64 10
+    %neg:f64 = const.f64 1.5
+    %pos:f64 = const.f64 -2.5
+    %r1:i64 = call @score(%n, %neg, %pos)
+    %r2:i64 = call @score(%n, %pos, %neg)
+    io.write_i64 %r1
+    io.write_nl
+    io.write_i64 %r2
+    io.write_nl
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let prog = crate::frontend::parse_program(src).expect("parse fccmp_taildup");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm noopt");
+    assert_eq!(vm_c, 0);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "opt diags: {:?}", opt_rep.diagnostics);
+    let (ovm_c, ovm_o) = vm::run_main(&opt_prog).expect("vm opt");
+    assert_eq!(ovm_c, 0);
+    assert_eq!(ovm_o, vm_o);
+
+    let img = arm64::compile_program(&opt_prog).expect("compile fccmp_taildup");
+    let mut bin = env::temp_dir();
+    bin.push(format!("linc_test_fccmp_td_{}", process::id()));
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+        .expect("macho fccmp_taildup");
+    let dis = Command::new("/usr/bin/otool")
+        .args(["-tV", bin.to_str().unwrap()])
+        .output()
+        .expect("otool fccmp_taildup");
+    assert!(dis.status.success());
+    let txt = String::from_utf8_lossy(&dis.stdout);
+    assert!(txt.contains("\tfccmp\td"), "missing fccmp in:\n{}", txt);
+    let sfn = txt
+        .split("_fn_score:")
+        .nth(1)
+        .and_then(|s| s.split("\n_").next())
+        .unwrap_or(&txt);
+    let blt_count = sfn.matches("\tb.lt\t").count() + sfn.matches("\tb.ge\t").count();
+    assert!(blt_count >= 2, "expected tail-duplicated loop backedges in _fn_score:\n{}", sfn);
+    let (nc, no) = run_native_binary(&bin).expect("run fccmp_taildup native");
+    let _ = fs::remove_file(&bin);
+    assert_eq!(nc, 0);
+    assert_eq!(no, vm_o);
+}

@@ -1,0 +1,64 @@
+module std_objc
+
+const @std_objc_cls_nsstring:str = "NSString"
+const @std_objc_sel_str_utf8:str = "stringWithUTF8String:"
+const @std_objc_sel_utf8:str = "UTF8String"
+const @std_objc_sel_len:str = "length"
+const @std_objc_sel_release:str = "release"
+
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_getClass(%name:i64) -> i64 as "_objc_getClass"
+pub extern "/usr/lib/libobjc.A.dylib" fn @sel_registerName(%name:i64) -> i64 as "_sel_registerName"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_allocateClassPair(%super:i64, %name:i64, %extra:i64) -> i64 as "_objc_allocateClassPair"
+pub extern "/usr/lib/libobjc.A.dylib" fn @class_addMethod(%cls:i64, %sel:i64, %imp:i64, %types:i64) -> bool as "_class_addMethod"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_registerClassPair(%cls:i64) -> void as "_objc_registerClassPair"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_autoreleasePoolPush() -> i64 as "_objc_autoreleasePoolPush"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_autoreleasePoolPop(%pool:i64) -> void as "_objc_autoreleasePoolPop"
+
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg0(%recv:i64, %sel:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg1(%recv:i64, %sel:i64, %a0:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg3(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void0(%recv:i64, %sel:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void1(%recv:i64, %sel:i64, %a0:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void3(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool0(%recv:i64, %sel:i64) -> bool as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_rect1(%recv:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_rect_u64_u64_bool(%recv:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64, %style:i64, %backing:i64, %defer:bool) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_f64_2(%recv:i64, %sel:i64, %a:f64, %b:f64) -> i64 as "_objc_msgSend"
+pub extern "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" fn @NSStringFromSelector(%sel:i64) -> i64
+
+pub fn @objc_nsstring(%cstr:i64) -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsstring
+    %cls:i64 = call @objc_getClass(%cn)
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %cls %z
+    cbr %is_null @link_foundation @make_str
+  block @link_foundation
+    %sn0:i64 = str.ptr @std_objc_sel_utf8
+    %sel0:i64 = call @sel_registerName(%sn0)
+    %dummy:i64 = call @NSStringFromSelector(%sel0)
+    ret.i64 %dummy
+  block @make_str
+    %sn:i64 = str.ptr @std_objc_sel_str_utf8
+    %sel:i64 = call @sel_registerName(%sn)
+    %obj:i64 = call @objc_msg1(%cls, %sel, %cstr)
+    ret.i64 %obj
+end
+
+pub fn @objc_nsstring_utf8(%ns:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @std_objc_sel_utf8
+    %sel:i64 = call @sel_registerName(%sn)
+    %p:i64 = call @objc_msg0(%ns, %sel)
+    ret.i64 %p
+end
+
+pub fn @objc_release(%obj:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @std_objc_sel_release
+    %sel:i64 = call @sel_registerName(%sn)
+    call.void @objc_msg_void0(%obj, %sel)
+    ret.void
+end

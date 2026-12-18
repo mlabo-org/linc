@@ -1,0 +1,10 @@
+module bad_contract_demo
+
+# Deliberately missing `pre gt.i64 %den 0` (allows div-by-zero and negative results violating `post ge.i64 %ret 0`)
+fn @safe_ratio(%num:i64, %den:i64) -> i64 eff[pure]
+  pre ge.i64 %num 0
+  post ge.i64 %ret 0
+  block @entry
+    %q:i64 = div.i64 %num %den
+    ret.i64 %q
+end

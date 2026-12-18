@@ -1,0 +1,103 @@
+module struct_module_demo
+
+import "lib/geom.linc" as geom
+
+static @g_tile:bytes[128]
+static @g_framebuffer:bytes[65536]
+
+const @lbl_layout:str = "nsrect_size="
+const @lbl_tile:str = " tile_size="
+const @lbl_align:str = " tile_align="
+const @lbl_area:str = "area_x100="
+const @lbl_right:str = " right_x100="
+const @lbl_vsum:str = " lane_sum="
+const @lbl_fb:str = "fb_len="
+const @lbl_edge:str = " edge_px="
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %tile:i64 = static.ptr @g_tile
+    %bounds:i64 = field.ptr @geom::RenderTile.bounds %tile
+
+    %x:f64 = const.f64 12.5
+    %y:f64 = const.f64 24.25
+    %w:f64 = const.f64 320.0
+    %h:f64 = const.f64 180.5
+    call.void @geom::rect_set(%bounds, %x, %y, %w, %h)
+
+    %tag_v:i64 = const.i64 42
+    %act_v:bool = const.bool true
+    %flg_v:i64 = const.i64 51966
+    %col_v:i64 = const.i64 4278255360
+    %fid_v:i64 = const.i64 9001
+    %m_byte:i64 = const.i64 7
+    %mask_v:v128 = v128.splat.u8 %m_byte
+
+    field.store @geom::RenderTile.tag %tile %tag_v
+    field.store @geom::RenderTile.active %tile %act_v
+    field.store @geom::RenderTile.flags %tile %flg_v
+    field.store @geom::RenderTile.color %tile %col_v
+    field.store @geom::RenderTile.frame_id %tile %fid_v
+    field.store @geom::RenderTile.lane_mask %tile %mask_v
+
+    %area:f64 = call @geom::rect_area(%bounds)
+    %right:f64 = call @geom::rect_right_x(%bounds)
+    %s100:f64 = const.f64 100.0
+    %area_f:f64 = mul.f64 %area %s100
+    %right_f:f64 = mul.f64 %right %s100
+    %area_i:i64 = f64.to_i64 %area_f
+    %right_i:i64 = f64.to_i64 %right_f
+
+    %r_tag:i64 = field.load @geom::RenderTile.tag %tile
+    %r_act:bool = field.load @geom::RenderTile.active %tile
+    %r_flg:i64 = field.load @geom::RenderTile.flags %tile
+    %r_col:i64 = field.load @geom::RenderTile.color %tile
+    %r_fid:i64 = field.load @geom::RenderTile.frame_id %tile
+    %r_mask:v128 = field.load @geom::RenderTile.lane_mask %tile
+    %vsum:i64 = v128.sum.u8 %r_mask
+
+    # Write across 16 KiB page boundaries in the 64 KiB zero-fill BSS framebuffer.
+    %fb:i64 = static.ptr @g_framebuffer
+    %fb_len:i64 = static.len @g_framebuffer
+    %off_last:i64 = const.i64 65532
+    %px_before:i64 = mem.load.u32 %fb %off_last
+    mem.store.u32 %fb %off_last %r_col
+    %px_after:i64 = mem.load.u32 %fb %off_last
+
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %act_i:i64 = select.i64 %r_act %c1 %c0
+    %edge:i64 = add.i64 %px_before %px_after
+    %edge2:i64 = add.i64 %edge %r_tag
+    %edge3:i64 = add.i64 %edge2 %act_i
+    %edge4:i64 = add.i64 %edge3 %r_flg
+    %edge5:i64 = add.i64 %edge4 %r_fid
+
+    %s_rect:i64 = struct.size @geom::NSRect
+    %s_tile:i64 = struct.size @geom::RenderTile
+    %a_tile:i64 = struct.align @geom::RenderTile
+
+    io.write_str @lbl_layout
+    io.write_i64 %s_rect
+    io.write_str @lbl_tile
+    io.write_i64 %s_tile
+    io.write_str @lbl_align
+    io.write_i64 %a_tile
+    io.write_nl
+
+    io.write_str @lbl_area
+    io.write_i64 %area_i
+    io.write_str @lbl_right
+    io.write_i64 %right_i
+    io.write_str @lbl_vsum
+    io.write_i64 %vsum
+    io.write_nl
+
+    io.write_str @lbl_fb
+    io.write_i64 %fb_len
+    io.write_str @lbl_edge
+    io.write_i64 %edge5
+    io.write_nl
+
+    ret.i64 %c0
+end

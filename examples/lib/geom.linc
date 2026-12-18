@@ -1,0 +1,81 @@
+module geom
+
+pub struct @CGPoint
+  x:f64
+  y:f64
+end
+
+pub struct @CGSize
+  width:f64
+  height:f64
+end
+
+pub struct @NSRect
+  origin:@CGPoint
+  size:@CGSize
+end
+
+pub struct @RenderTile
+  tag:u8
+  active:bool
+  flags:u16
+  color:u32
+  bounds:@NSRect
+  frame_id:i64
+  lane_mask:v128
+end
+
+pub fn @rect_set(%rect:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> void eff[io]
+  block @entry
+    %orig:i64 = field.ptr @NSRect.origin %rect
+    %sz:i64 = field.ptr @NSRect.size %rect
+    field.store @CGPoint.x %orig %x
+    field.store @CGPoint.y %orig %y
+    field.store @CGSize.width %sz %w
+    field.store @CGSize.height %sz %h
+    ret.void
+end
+
+pub fn @rect_area(%rect:i64) -> f64 eff[io]
+  block @entry
+    %sz:i64 = field.ptr @NSRect.size %rect
+    %w:f64 = field.load @CGSize.width %sz
+    %h:f64 = field.load @CGSize.height %sz
+    %area:f64 = mul.f64 %w %h
+    ret.f64 %area
+end
+
+pub fn @rect_right_x(%rect:i64) -> f64 eff[io]
+  block @entry
+    %orig:i64 = field.ptr @NSRect.origin %rect
+    %sz:i64 = field.ptr @NSRect.size %rect
+    %x:f64 = field.load @CGPoint.x %orig
+    %w:f64 = field.load @CGSize.width %sz
+    %r:f64 = add.f64 %x %w
+    ret.f64 %r
+end
+
+pub fn @geom_layout_sig() -> i64 eff[pure]
+  block @entry
+    %s_rect:i64 = struct.size @NSRect
+    %a_rect:i64 = struct.align @NSRect
+    %o_size:i64 = struct.offset @NSRect.size
+    %s_tile:i64 = struct.size @RenderTile
+    %a_tile:i64 = struct.align @RenderTile
+    %o_bounds:i64 = struct.offset @RenderTile.bounds
+    %o_mask:i64 = struct.offset @RenderTile.lane_mask
+    %c1000:i64 = const.i64 1000
+    %c100:i64 = const.i64 100
+    %t0:i64 = mul.i64 %s_rect %c1000
+    %t1:i64 = add.i64 %t0 %a_rect
+    %t2:i64 = mul.i64 %o_size %c100
+    %t3:i64 = add.i64 %t1 %t2
+    %t4:i64 = mul.i64 %s_tile %c1000
+    %t5:i64 = add.i64 %t3 %t4
+    %t6:i64 = add.i64 %t5 %a_tile
+    %t7:i64 = add.i64 %t6 %o_bounds
+    %t8:i64 = add.i64 %t7 %o_mask
+    ret.i64 %t8
+end
+
+test geom_c_abi_layout call @geom_layout_sig() == 97680

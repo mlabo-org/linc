@@ -1,0 +1,241 @@
+module std_sync
+
+pub struct @Mutex
+  sig:i64
+  opaque:u8[56]
+end
+
+pub struct @CondVar
+  sig:i64
+  opaque:u8[40]
+end
+
+pub struct @AtomicCounter
+  val:i64
+end
+
+pub struct @AtomicQueue
+  buf:i64
+  cap:i64
+  mask:i64
+  head:i64
+  tail:i64
+end
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_mutex_init(%m:i64, %attr:i64) -> i32 as "_pthread_mutex_init"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_mutex_lock(%m:i64) -> i32 as "_pthread_mutex_lock"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_mutex_trylock(%m:i64) -> i32 as "_pthread_mutex_trylock"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_mutex_unlock(%m:i64) -> i32 as "_pthread_mutex_unlock"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_mutex_destroy(%m:i64) -> i32 as "_pthread_mutex_destroy"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_cond_init(%c:i64, %attr:i64) -> i32 as "_pthread_cond_init"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_cond_wait(%c:i64, %m:i64) -> i32 as "_pthread_cond_wait"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_cond_signal(%c:i64) -> i32 as "_pthread_cond_signal"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_cond_broadcast(%c:i64) -> i32 as "_pthread_cond_broadcast"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_cond_destroy(%c:i64) -> i32 as "_pthread_cond_destroy"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_create(%tid_out:i64, %attr:i64, %start:i64, %arg:i64) -> i32 as "_pthread_create"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pthread_join(%tid:i64, %retval:i64) -> i32 as "_pthread_join"
+
+pub fn @mutex_init(%m:i64) -> i32 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %rc:i64 = call @pthread_mutex_init(%m, %z)
+    ret.i64 %rc
+end
+
+pub fn @mutex_lock(%m:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_mutex_lock(%m)
+    ret.i64 %rc
+end
+
+pub fn @mutex_trylock(%m:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_mutex_trylock(%m)
+    ret.i64 %rc
+end
+
+pub fn @mutex_unlock(%m:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_mutex_unlock(%m)
+    ret.i64 %rc
+end
+
+pub fn @mutex_destroy(%m:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_mutex_destroy(%m)
+    ret.i64 %rc
+end
+
+pub fn @cond_init(%c:i64) -> i32 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %rc:i64 = call @pthread_cond_init(%c, %z)
+    ret.i64 %rc
+end
+
+pub fn @cond_wait(%c:i64, %m:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_cond_wait(%c, %m)
+    ret.i64 %rc
+end
+
+pub fn @cond_signal(%c:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_cond_signal(%c)
+    ret.i64 %rc
+end
+
+pub fn @cond_broadcast(%c:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_cond_broadcast(%c)
+    ret.i64 %rc
+end
+
+pub fn @cond_destroy(%c:i64) -> i32 eff[io]
+  block @entry
+    %rc:i64 = call @pthread_cond_destroy(%c)
+    ret.i64 %rc
+end
+
+pub fn @counter_init(%c:i64, %val:i64) -> void eff[io]
+  block @entry
+    %p:i64 = field.ptr @AtomicCounter.val %c
+    atomic.store.i64 %p %val
+    ret.void
+end
+
+pub fn @counter_load(%c:i64) -> i64 eff[io]
+  block @entry
+    %p:i64 = field.ptr @AtomicCounter.val %c
+    %v:i64 = atomic.load.i64 %p
+    ret.i64 %v
+end
+
+pub fn @counter_inc(%c:i64) -> i64 eff[io]
+  block @entry
+    %p:i64 = field.ptr @AtomicCounter.val %c
+    %one:i64 = const.i64 1
+    %prev:i64 = atomic.add.i64 %p %one
+    ret.i64 %prev
+end
+
+pub fn @counter_dec(%c:i64) -> i64 eff[io]
+  block @entry
+    %p:i64 = field.ptr @AtomicCounter.val %c
+    %neg1:i64 = const.i64 -1
+    %prev:i64 = atomic.add.i64 %p %neg1
+    ret.i64 %prev
+end
+
+pub fn @counter_cas(%c:i64, %expected:i64, %desired:i64) -> i64 eff[io]
+  block @entry
+    %p:i64 = field.ptr @AtomicCounter.val %c
+    %prev:i64 = atomic.cas.i64 %p %expected %desired
+    ret.i64 %prev
+end
+
+pub fn @thread_spawn(%tid_out:i64, %entry_fn:i64, %arg:i64) -> i32 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %rc:i64 = call @pthread_create(%tid_out, %z, %entry_fn, %arg)
+    ret.i64 %rc
+end
+
+pub fn @thread_join(%tid:i64) -> i32 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %rc:i64 = call @pthread_join(%tid, %z)
+    ret.i64 %rc
+end
+
+pub fn @queue_init(%q:i64, %buf:i64, %cap:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %has_buf:bool = ne.i64 %buf %z
+    %ge2:bool = ge.i64 %cap %c2
+    %mask:i64 = sub.i64 %cap %c1
+    %bits:i64 = and.i64 %cap %mask
+    %is_pow2:bool = eq.i64 %bits %z
+    %p0:bool = and.bool %has_buf %ge2
+    %ok:bool = and.bool %p0 %is_pow2
+    cbr %ok @init @bad
+  block @init
+    field.store @AtomicQueue.buf %q %buf
+    field.store @AtomicQueue.cap %q %cap
+    field.store @AtomicQueue.mask %q %mask
+    %hp:i64 = field.ptr @AtomicQueue.head %q
+    %tp:i64 = field.ptr @AtomicQueue.tail %q
+    atomic.store.i64 %hp %z
+    atomic.store.i64 %tp %z
+    %t:bool = const.bool true
+    ret.bool %t
+  block @bad
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @queue_try_push(%q:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %tp:i64 = field.ptr @AtomicQueue.tail %q
+    %hp:i64 = field.ptr @AtomicQueue.head %q
+    %tail:i64 = atomic.load.i64 %tp
+    %head:i64 = atomic.load.i64 %hp
+    %cap:i64 = field.load @AtomicQueue.cap %q
+    %used:i64 = sub.i64 %tail %head
+    %full:bool = ge.i64 %used %cap
+    cbr %full @ret_false @push
+  block @push
+    %buf:i64 = field.load @AtomicQueue.buf %q
+    %mask:i64 = field.load @AtomicQueue.mask %q
+    %idx:i64 = and.i64 %tail %mask
+    %c3:i64 = const.i64 3
+    %off:i64 = shl.i64 %idx %c3
+    mem.store.i64 %buf %off %val
+    %c1:i64 = const.i64 1
+    %ntail:i64 = add.i64 %tail %c1
+    atomic.store.i64 %tp %ntail
+    %t:bool = const.bool true
+    ret.bool %t
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @queue_try_pop(%q:i64, %out_val_ptr:i64) -> bool eff[io]
+  block @entry
+    %hp:i64 = field.ptr @AtomicQueue.head %q
+    %tp:i64 = field.ptr @AtomicQueue.tail %q
+    %head:i64 = atomic.load.i64 %hp
+    %tail:i64 = atomic.load.i64 %tp
+    %empty:bool = eq.i64 %head %tail
+    cbr %empty @ret_false @pop
+  block @pop
+    %buf:i64 = field.load @AtomicQueue.buf %q
+    %mask:i64 = field.load @AtomicQueue.mask %q
+    %idx:i64 = and.i64 %head %mask
+    %c3:i64 = const.i64 3
+    %off:i64 = shl.i64 %idx %c3
+    %v:i64 = mem.load.i64 %buf %off
+    %z:i64 = const.i64 0
+    mem.store.i64 %out_val_ptr %z %v
+    %c1:i64 = const.i64 1
+    %nhead:i64 = add.i64 %head %c1
+    atomic.store.i64 %hp %nhead
+    %t:bool = const.bool true
+    ret.bool %t
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @queue_len(%q:i64) -> i64 eff[io]
+  block @entry
+    %hp:i64 = field.ptr @AtomicQueue.head %q
+    %tp:i64 = field.ptr @AtomicQueue.tail %q
+    %head:i64 = atomic.load.i64 %hp
+    %tail:i64 = atomic.load.i64 %tp
+    %len:i64 = sub.i64 %tail %head
+    ret.i64 %len
+end

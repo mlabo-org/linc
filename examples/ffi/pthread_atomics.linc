@@ -1,0 +1,138 @@
+module pthread_atomics
+
+struct @SharedCounters
+  add_sum:i64
+  cas_sum:i64
+  done_threads:i64
+  last_xchg:i64
+end
+
+static @g_counters:bytes[64]
+static @g_tids:bytes[64]
+
+const @lbl_add:str = "add_sum="
+const @lbl_cas:str = " cas_sum="
+const @lbl_done:str = " done="
+const @lbl_xchg:str = " xchg_ok="
+
+extern "/usr/lib/libSystem.B.dylib" fn @pthread_create(%tid_ptr:i64, %attr:i64, %start_fn:i64, %arg:i64) -> i64
+extern "/usr/lib/libSystem.B.dylib" fn @pthread_join(%tid:i64, %ret_ptr:i64) -> i64
+
+fn @worker(%tid_arg:i64) -> i64 eff[io]
+  block @entry
+    %base:i64 = static.ptr @g_counters
+    %p_add:i64 = field.ptr @SharedCounters.add_sum %base
+    %p_cas:i64 = field.ptr @SharedCounters.cas_sum %base
+    %p_done:i64 = field.ptr @SharedCounters.done_threads %base
+    %p_xchg:i64 = field.ptr @SharedCounters.last_xchg %base
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %limit:i64 = const.i64 50000
+    br @loop(%c0)
+
+  block @loop(%i:i64)
+    %cont:bool = lt.i64 %i %limit
+    cbr %cont @body @finish
+
+  block @body
+    %old_a:i64 = atomic.add.i64 %p_add %c1
+    br @cas_retry
+
+  block @cas_retry
+    %cur:i64 = atomic.load.i64 %p_cas
+    %want:i64 = add.i64 %cur %tid_arg
+    %prev:i64 = atomic.cas.i64 %p_cas %cur %want
+    %won:bool = eq.i64 %prev %cur
+    cbr %won @cas_ok @cas_retry
+
+  block @cas_ok
+    %ni:i64 = add.i64 %i %c1
+    br @loop(%ni)
+
+  block @finish
+    %old_x:i64 = atomic.xchg.i64 %p_xchg %tid_arg
+    atomic.fence
+    %old_d:i64 = atomic.add.i64 %p_done %c1
+    %ret:i64 = add.i64 %old_x %old_d
+    %z:i64 = sub.i64 %ret %ret
+    ret.i64 %z
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %tids:i64 = static.ptr @g_tids
+    %base:i64 = static.ptr @g_counters
+    %p_add:i64 = field.ptr @SharedCounters.add_sum %base
+    %p_cas:i64 = field.ptr @SharedCounters.cas_sum %base
+    %p_done:i64 = field.ptr @SharedCounters.done_threads %base
+    %p_xchg:i64 = field.ptr @SharedCounters.last_xchg %base
+    %fn_w:i64 = fn.ptr @worker
+    %null:i64 = const.i64 0
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c8:i64 = const.i64 8
+    atomic.store.i64 %p_add %c0
+    atomic.store.i64 %p_cas %c0
+    atomic.store.i64 %p_done %c0
+    atomic.store.i64 %p_xchg %c0
+    br @spawn(%c0)
+
+  block @spawn(%si:i64)
+    %more_s:bool = lt.i64 %si %c4
+    cbr %more_s @spawn_body @join_start
+
+  block @spawn_body
+    %soff:i64 = mul.i64 %si %c8
+    %slot:i64 = add.i64 %tids %soff
+    %arg:i64 = add.i64 %si %c1
+    %rc_s:i64 = call @pthread_create(%slot, %null, %fn_w, %arg)
+    %nsi:i64 = add.i64 %si %c1
+    br @spawn(%nsi)
+
+  block @join_start
+    br @join_loop(%c0)
+
+  block @join_loop(%ji:i64)
+    %more_j:bool = lt.i64 %ji %c4
+    cbr %more_j @join_body @report
+
+  block @join_body
+    %joff:i64 = mul.i64 %ji %c8
+    %tid:i64 = mem.load.i64 %tids %joff
+    %rc_j:i64 = call @pthread_join(%tid, %null)
+    %nji:i64 = add.i64 %ji %c1
+    br @join_loop(%nji)
+
+  block @report
+    atomic.fence
+    %v_add:i64 = atomic.load.i64 %p_add
+    %v_cas:i64 = atomic.load.i64 %p_cas
+    %v_done:i64 = atomic.load.i64 %p_done
+    %v_xchg:i64 = atomic.load.i64 %p_xchg
+    %x_ge1:bool = ge.i64 %v_xchg %c1
+    %x_le4:bool = le.i64 %v_xchg %c4
+    %x_ok_b:bool = and.bool %x_ge1 %x_le4
+    %x_ok:i64 = select.i64 %x_ok_b %c1 %c0
+
+    io.write_str @lbl_add
+    io.write_i64 %v_add
+    io.write_str @lbl_cas
+    io.write_i64 %v_cas
+    io.write_str @lbl_done
+    io.write_i64 %v_done
+    io.write_str @lbl_xchg
+    io.write_i64 %x_ok
+    io.write_nl
+
+    %e_add:i64 = const.i64 200000
+    %e_cas:i64 = const.i64 500000
+    %ok1:bool = eq.i64 %v_add %e_add
+    %ok2:bool = eq.i64 %v_cas %e_cas
+    %ok3:bool = eq.i64 %v_done %c4
+    %ok12:bool = and.bool %ok1 %ok2
+    %ok123:bool = and.bool %ok12 %ok3
+    %all_ok:bool = and.bool %ok123 %x_ok_b
+    %exit_c:i64 = select.i64 %all_ok %c0 %c1
+    ret.i64 %exit_c
+end

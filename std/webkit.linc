@@ -1,0 +1,293 @@
+module std_webkit
+
+import "std/objc.linc" as objc
+import "std/cg.linc" as cg
+
+# Reusable macOS WebKit.framework / Foundation.framework bindings (`WKWebView`, `WKScriptMessageHandler`).
+# All internal class/selector/type-encoding strings and raw `_objc_msgSend` wrappers stay private.
+
+const @cls_nsobject:str = "NSObject"
+const @cls_nsurl:str = "NSURL"
+const @cls_wk_config:str = "WKWebViewConfiguration"
+const @cls_wk_webview:str = "WKWebView"
+
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_user_content_ctrl:str = "userContentController"
+const @sel_add_script_handler:str = "addScriptMessageHandler:name:"
+const @sel_did_recv_msg:str = "userContentController:didReceiveScriptMessage:"
+const @sel_body:str = "body"
+const @sel_description:str = "description"
+const @sel_init_frame_cfg:str = "initWithFrame:configuration:"
+const @sel_url_with_str:str = "URLWithString:"
+const @sel_file_url_with_path:str = "fileURLWithPath:"
+const @sel_load_html:str = "loadHTMLString:baseURL:"
+const @sel_load_file_url:str = "loadFileURL:allowingReadAccessToURL:"
+const @sel_eval_js:str = "evaluateJavaScript:completionHandler:"
+
+const @enc_did_recv_msg:str = "v@:@@"
+
+# Private anchor ensuring WebKit.framework is linked whenever `std/webkit` is used.
+extern "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit" static @wk_cls_anchor:i64 as "_OBJC_CLASS_$_WKWebView"
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_frame_cfg(%recv:i64, %sel:i64, %frame:val(@cg::CGRect), %cfg:i64) -> i64 as "_objc_msgSend"
+
+fn @wk_webview_class() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_wk_webview
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %cls %z
+    cbr %ok @ret_cls @anchor
+  block @anchor
+    %a:i64 = extern.addr @wk_cls_anchor
+    ret.i64 %a
+  block @ret_cls
+    ret.i64 %cls
+end
+
+pub fn @wk_config_create() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_wk_config
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %ok:bool = ne.i64 %cls %z
+    cbr %ok @alloc(%cls) @anchor
+  block @anchor
+    %a:i64 = extern.addr @wk_cls_anchor
+    %a_ok:bool = ne.i64 %a %z
+    cbr %a_ok @retry @ret_nil
+  block @retry
+    %cls2:i64 = call @objc::objc_getClass(%cn)
+    %ok2:bool = ne.i64 %cls2 %z
+    cbr %ok2 @alloc(%cls2) @ret_nil
+  block @alloc(%c:i64)
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw:i64 = call @objc::objc_msg0(%c, %sel_a)
+    %raw_ok:bool = ne.i64 %raw %z
+    cbr %raw_ok @init @ret_nil
+  block @init
+    %si_p:i64 = str.ptr @sel_init
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %cfg:i64 = call @objc::objc_msg0(%raw, %sel_i)
+    ret.i64 %cfg
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_config_add_script_handler(%cfg:i64, %handler:i64, %name_cstr:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_cfg:bool = ne.i64 %cfg %z
+    cbr %ok_cfg @chk_handler @done
+  block @chk_handler
+    %ok_h:bool = ne.i64 %handler %z
+    cbr %ok_h @chk_name @done
+  block @chk_name
+    %ok_n:bool = ne.i64 %name_cstr %z
+    cbr %ok_n @get_ucc @done
+  block @get_ucc
+    %su_p:i64 = str.ptr @sel_user_content_ctrl
+    %sel_u:i64 = call @objc::sel_registerName(%su_p)
+    %ucc:i64 = call @objc::objc_msg0(%cfg, %sel_u)
+    %ok_u:bool = ne.i64 %ucc %z
+    cbr %ok_u @make_name @done
+  block @make_name
+    %ns_name:i64 = call @objc::objc_nsstring(%name_cstr)
+    %ok_ns:bool = ne.i64 %ns_name %z
+    cbr %ok_ns @add @done
+  block @add
+    %sa_p:i64 = str.ptr @sel_add_script_handler
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    call.void @objc::objc_msg_void2(%ucc, %sel_a, %handler, %ns_name)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @wk_register_script_handler_class(%cls_name_cstr:i64, %did_recv_imp:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_n:bool = ne.i64 %cls_name_cstr %z
+    cbr %ok_n @lookup @ret_nil
+  block @lookup
+    %existing:i64 = call @objc::objc_getClass(%cls_name_cstr)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_existing @find_super
+  block @ret_existing
+    ret.i64 %existing
+  block @find_super
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %ok_sup:bool = ne.i64 %sup %z
+    cbr %ok_sup @alloc_cls @ret_nil
+  block @alloc_cls
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cls_name_cstr, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @chk_imp @ret_nil
+  block @chk_imp
+    %has_imp:bool = ne.i64 %did_recv_imp %z
+    cbr %has_imp @add_method @register
+  block @add_method
+    %sm_p:i64 = str.ptr @sel_did_recv_msg
+    %sel_m:i64 = call @objc::sel_registerName(%sm_p)
+    %enc:i64 = str.ptr @enc_did_recv_msg
+    %added:bool = call @objc::class_addMethod(%cls, %sel_m, %did_recv_imp, %enc)
+    br @register
+  block @register
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_message_body_utf8(%msg:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_m:bool = ne.i64 %msg %z
+    cbr %ok_m @get_body @ret_nil
+  block @get_body
+    %sb_p:i64 = str.ptr @sel_body
+    %sel_b:i64 = call @objc::sel_registerName(%sb_p)
+    %body:i64 = call @objc::objc_msg0(%msg, %sel_b)
+    %ok_b:bool = ne.i64 %body %z
+    cbr %ok_b @get_desc @ret_nil
+  block @get_desc
+    %sd_p:i64 = str.ptr @sel_description
+    %sel_d:i64 = call @objc::sel_registerName(%sd_p)
+    %desc:i64 = call @objc::objc_msg0(%body, %sel_d)
+    %ok_d:bool = ne.i64 %desc %z
+    cbr %ok_d @to_utf8 @ret_nil
+  block @to_utf8
+    %utf8:i64 = call @objc::objc_nsstring_utf8(%desc)
+    ret.i64 %utf8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_webview_create(%cfg:i64, %frame:val(@cg::CGRect)) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_cfg:bool = ne.i64 %cfg %z
+    cbr %ok_cfg @get_cls @ret_nil
+  block @get_cls
+    %cls:i64 = call @wk_webview_class()
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @alloc @ret_nil
+  block @alloc
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw:i64 = call @objc::objc_msg0(%cls, %sel_a)
+    %ok_raw:bool = ne.i64 %raw %z
+    cbr %ok_raw @init @ret_nil
+  block @init
+    %si_p:i64 = str.ptr @sel_init_frame_cfg
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %wv:i64 = call @msg_init_frame_cfg(%raw, %sel_i, %frame, %cfg)
+    ret.i64 %wv
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_load_html(%wv:i64, %html_cstr:i64, %base_url_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_wv:bool = ne.i64 %wv %z
+    cbr %ok_wv @chk_html @ret_nil
+  block @chk_html
+    %ok_h:bool = ne.i64 %html_cstr %z
+    cbr %ok_h @make_html @ret_nil
+  block @make_html
+    %ns_html:i64 = call @objc::objc_nsstring(%html_cstr)
+    %ok_nh:bool = ne.i64 %ns_html %z
+    cbr %ok_nh @chk_base @ret_nil
+  block @chk_base
+    %has_base:bool = ne.i64 %base_url_cstr %z
+    cbr %has_base @make_base @do_load(%z)
+  block @make_base
+    %ns_base:i64 = call @objc::objc_nsstring(%base_url_cstr)
+    %ok_nb:bool = ne.i64 %ns_base %z
+    cbr %ok_nb @make_url @do_load(%z)
+  block @make_url
+    %cu_p:i64 = str.ptr @cls_nsurl
+    %cls_u:i64 = call @objc::objc_getClass(%cu_p)
+    %ok_cu:bool = ne.i64 %cls_u %z
+    cbr %ok_cu @call_url @do_load(%z)
+  block @call_url
+    %su_p:i64 = str.ptr @sel_url_with_str
+    %sel_u:i64 = call @objc::sel_registerName(%su_p)
+    %url:i64 = call @objc::objc_msg1(%cls_u, %sel_u, %ns_base)
+    br @do_load(%url)
+  block @do_load(%base_url:i64)
+    %sl_p:i64 = str.ptr @sel_load_html
+    %sel_l:i64 = call @objc::sel_registerName(%sl_p)
+    %nav:i64 = call @objc::objc_msg2(%wv, %sel_l, %ns_html, %base_url)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_load_file_url(%wv:i64, %file_path_cstr:i64, %read_access_dir_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_wv:bool = ne.i64 %wv %z
+    cbr %ok_wv @chk_file @ret_nil
+  block @chk_file
+    %ok_f:bool = ne.i64 %file_path_cstr %z
+    cbr %ok_f @chk_dir @ret_nil
+  block @chk_dir
+    %ok_d:bool = ne.i64 %read_access_dir_cstr %z
+    cbr %ok_d @make_file_str @ret_nil
+  block @make_file_str
+    %ns_file:i64 = call @objc::objc_nsstring(%file_path_cstr)
+    %ok_nf:bool = ne.i64 %ns_file %z
+    cbr %ok_nf @make_dir_str @ret_nil
+  block @make_dir_str
+    %ns_dir:i64 = call @objc::objc_nsstring(%read_access_dir_cstr)
+    %ok_nd:bool = ne.i64 %ns_dir %z
+    cbr %ok_nd @get_nsurl @ret_nil
+  block @get_nsurl
+    %cu_p:i64 = str.ptr @cls_nsurl
+    %cls_u:i64 = call @objc::objc_getClass(%cu_p)
+    %ok_cu:bool = ne.i64 %cls_u %z
+    cbr %ok_cu @make_urls @ret_nil
+  block @make_urls
+    %sf_p:i64 = str.ptr @sel_file_url_with_path
+    %sel_f:i64 = call @objc::sel_registerName(%sf_p)
+    %file_url:i64 = call @objc::objc_msg1(%cls_u, %sel_f, %ns_file)
+    %ok_fu:bool = ne.i64 %file_url %z
+    cbr %ok_fu @make_dir_url @ret_nil
+  block @make_dir_url
+    %dir_url:i64 = call @objc::objc_msg1(%cls_u, %sel_f, %ns_dir)
+    %ok_du:bool = ne.i64 %dir_url %z
+    cbr %ok_du @do_load @ret_nil
+  block @do_load
+    %sl_p:i64 = str.ptr @sel_load_file_url
+    %sel_l:i64 = call @objc::sel_registerName(%sl_p)
+    %nav:i64 = call @objc::objc_msg2(%wv, %sel_l, %file_url, %dir_url)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_eval_js(%wv:i64, %js_cstr:i64, %completion_block:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_wv:bool = ne.i64 %wv %z
+    cbr %ok_wv @chk_js @done
+  block @chk_js
+    %ok_js:bool = ne.i64 %js_cstr %z
+    cbr %ok_js @make_js @done
+  block @make_js
+    %ns_js:i64 = call @objc::objc_nsstring(%js_cstr)
+    %ok_nj:bool = ne.i64 %ns_js %z
+    cbr %ok_nj @do_eval @done
+  block @do_eval
+    %se_p:i64 = str.ptr @sel_eval_js
+    %sel_e:i64 = call @objc::sel_registerName(%se_p)
+    call.void @objc::objc_msg_void2(%wv, %sel_e, %ns_js, %completion_block)
+    br @done
+  block @done
+    ret.void
+end

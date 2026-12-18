@@ -1,0 +1,180 @@
+module logscan
+
+const @usage:str = "usage: logscan <file_path>\n"
+const @err_open:str = "error: cannot open file\n"
+const @j1:str = "{\"bytes\":"
+const @j2:str = ",\"lines\":"
+const @j3:str = ",\"errors\":"
+const @j4:str = "}\n"
+
+# Zero-copy mmap + SWAR 8-byte parallel log scanner:
+# Counts exact file bytes, newline ('\n') count, and "ERROR" occurrences, emitting JSON.
+fn @main() -> i64 eff[io]
+  block @entry
+    %ac:i64 = os.argc
+    %two:i64 = const.i64 2
+    %has_arg:bool = ge.i64 %ac %two
+    cbr %has_arg @open_file @bad_usage
+  block @bad_usage
+    io.write_str @usage
+    %e2:i64 = const.i64 2
+    ret.i64 %e2
+  block @open_file
+    %i1:i64 = const.i64 1
+    %path:i64 = os.argv %i1
+    %fd:i64 = os.open_ro %path
+    %z0:i64 = const.i64 0
+    %open_ok:bool = ge.i64 %fd %z0
+    cbr %open_ok @check_size @open_fail
+  block @open_fail
+    io.write_str @err_open
+    %e1:i64 = const.i64 1
+    ret.i64 %e1
+  block @check_size
+    %sz:i64 = os.file_size %fd
+    %is_empty:bool = le.i64 %sz %z0
+    cbr %is_empty @empty_file @do_mmap
+  block @empty_file
+    os.close %fd
+    br @emit_json(%z0, %z0, %z0)
+  block @do_mmap
+    %ptr:i64 = os.mmap_ro %fd %sz
+    os.close %fd
+    %map_ok:bool = gt.i64 %ptr %z0
+    cbr %map_ok @init_scan @open_fail
+  block @init_scan
+    # SWAR constants (hoisted outside hot loop)
+    %c01:i64 = const.i64 72340172838076673
+    %c80:i64 = const.i64 -9187201950435737472
+    %cnl:i64 = const.i64 723401728380766730
+    %cE:i64 = const.i64 4991471925827290437
+    %neg1:i64 = const.i64 -1
+    %k8:i64 = const.i64 8
+    %k4:i64 = const.i64 4
+    %k1:i64 = const.i64 1
+    %k7:i64 = const.i64 7
+    %k3:i64 = const.i64 3
+    %k56:i64 = const.i64 56
+    %lim8:i64 = sub.i64 %sz %k8
+    %lim5:i64 = sub.i64 %sz %k4
+    %cR:i64 = const.i64 82
+    %cO:i64 = const.i64 79
+    br @swar_loop(%z0, %z0, %z0)
+  block @swar_loop(%pos:i64, %lines:i64, %errs:i64)
+    %can8:bool = le.i64 %pos %lim8
+    cbr %can8 @swar_body @tail_loop(%pos, %lines, %errs)
+  block @swar_body
+    %w:i64 = mem.load.i64 %ptr %pos
+    # 1. SWAR count of '\n' (0x0A) across all 8 bytes in parallel
+    %xn:i64 = xor.i64 %w %cnl
+    %xnm1:i64 = sub.i64 %xn %c01
+    %nxn:i64 = xor.i64 %xn %neg1
+    %t1:i64 = and.i64 %xnm1 %nxn
+    %mn:i64 = and.i64 %t1 %c80
+    %has_nl:bool = ne.i64 %mn %z0
+    cbr %has_nl @add_nl @check_e(%lines)
+  block @add_nl
+    %mn7:i64 = ushr.i64 %mn %k7
+    %mnsum:i64 = mul.i64 %mn7 %c01
+    %nl_cnt:i64 = ushr.i64 %mnsum %k56
+    %lines1:i64 = add.i64 %lines %nl_cnt
+    br @check_e(%lines1)
+  block @check_e(%cur_lines:i64)
+    # 2. SWAR detect any 'E' (0x45) in the 8-byte word
+    %xe:i64 = xor.i64 %w %cE
+    %xem1:i64 = sub.i64 %xe %c01
+    %nxe:i64 = xor.i64 %xe %neg1
+    %te1:i64 = and.i64 %xem1 %nxe
+    %me:i64 = and.i64 %te1 %c80
+    %has_e:bool = ne.i64 %me %z0
+    cbr %has_e @e_loop(%me, %errs) @swar_next(%errs)
+  block @e_loop(%mask:i64, %ce:i64)
+    %tz:i64 = ctz.i64 %mask
+    %boff:i64 = ushr.i64 %tz %k3
+    %epos:i64 = add.i64 %pos %boff
+    %ok_len:bool = lt.i64 %epos %lim5
+    cbr %ok_len @check_rror @e_next(%ce)
+  block @check_rror
+    %p1:i64 = add.i64 %epos %k1
+    %b1:i64 = mem.load.u8 %ptr %p1
+    %ok1:bool = eq.i64 %b1 %cR
+    cbr %ok1 @chk_r2 @e_next(%ce)
+  block @chk_r2
+    %p2:i64 = add.i64 %p1 %k1
+    %b2:i64 = mem.load.u8 %ptr %p2
+    %ok2:bool = eq.i64 %b2 %cR
+    cbr %ok2 @chk_o @e_next(%ce)
+  block @chk_o
+    %p3:i64 = add.i64 %p2 %k1
+    %b3:i64 = mem.load.u8 %ptr %p3
+    %ok3:bool = eq.i64 %b3 %cO
+    cbr %ok3 @chk_r4 @e_next(%ce)
+  block @chk_r4
+    %p4:i64 = add.i64 %p3 %k1
+    %b4:i64 = mem.load.u8 %ptr %p4
+    %ok4:bool = eq.i64 %b4 %cR
+    %inc_e:i64 = select.i64 %ok4 %k1 %z0
+    %nce:i64 = add.i64 %ce %inc_e
+    br @e_next(%nce)
+  block @e_next(%ce2:i64)
+    # Clear lowest set bit: mask & (mask - 1)
+    %mm1:i64 = sub.i64 %mask %k1
+    %nmask:i64 = and.i64 %mask %mm1
+    %more_e:bool = ne.i64 %nmask %z0
+    cbr %more_e @e_loop(%nmask, %ce2) @swar_next(%ce2)
+  block @swar_next(%errs2:i64)
+    %npos:i64 = add.i64 %pos %k8
+    br @swar_loop(%npos, %cur_lines, %errs2)
+  block @tail_loop(%tpos:i64, %tlines:i64, %terrs:i64)
+    %tdone:bool = ge.i64 %tpos %sz
+    cbr %tdone @scan_done(%tlines, %terrs) @tail_body
+  block @tail_body
+    %tb:i64 = mem.load.u8 %ptr %tpos
+    %k10:i64 = const.i64 10
+    %is_tnl:bool = eq.i64 %tb %k10
+    %tinc:i64 = select.i64 %is_tnl %k1 %z0
+    %ntlines:i64 = add.i64 %tlines %tinc
+    %k69:i64 = const.i64 69
+    %is_te:bool = eq.i64 %tb %k69
+    %tok_len:bool = lt.i64 %tpos %lim5
+    %check_te:bool = and.bool %is_te %tok_len
+    cbr %check_te @tail_chk1 @tail_next(%terrs)
+  block @tail_chk1
+    %tp1:i64 = add.i64 %tpos %k1
+    %tb1:i64 = mem.load.u8 %ptr %tp1
+    %tok1:bool = eq.i64 %tb1 %cR
+    cbr %tok1 @tail_chk2 @tail_next(%terrs)
+  block @tail_chk2
+    %tp2:i64 = add.i64 %tp1 %k1
+    %tb2:i64 = mem.load.u8 %ptr %tp2
+    %tok2:bool = eq.i64 %tb2 %cR
+    cbr %tok2 @tail_chk3 @tail_next(%terrs)
+  block @tail_chk3
+    %tp3:i64 = add.i64 %tp2 %k1
+    %tb3:i64 = mem.load.u8 %ptr %tp3
+    %tok3:bool = eq.i64 %tb3 %cO
+    cbr %tok3 @tail_chk4 @tail_next(%terrs)
+  block @tail_chk4
+    %tp4:i64 = add.i64 %tp3 %k1
+    %tb4:i64 = mem.load.u8 %ptr %tp4
+    %tok4:bool = eq.i64 %tb4 %cR
+    %tince:i64 = select.i64 %tok4 %k1 %z0
+    %nterrs:i64 = add.i64 %terrs %tince
+    br @tail_next(%nterrs)
+  block @tail_next(%terrs2:i64)
+    %ntpos:i64 = add.i64 %tpos %k1
+    br @tail_loop(%ntpos, %ntlines, %terrs2)
+  block @scan_done(%flines:i64, %ferrs:i64)
+    mem.free %ptr %sz
+    br @emit_json(%sz, %flines, %ferrs)
+  block @emit_json(%ob:i64, %ol:i64, %oe:i64)
+    io.write_str @j1
+    io.write_i64 %ob
+    io.write_str @j2
+    io.write_i64 %ol
+    io.write_str @j3
+    io.write_i64 %oe
+    io.write_str @j4
+    %ok0:i64 = const.i64 0
+    ret.i64 %ok0
+end

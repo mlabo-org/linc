@@ -1,0 +1,81 @@
+module std_cg
+
+# macOS CoreGraphics.framework geometry structs (Darwin ARM64 HFA `f64`) and C bindings.
+
+pub struct @CGPoint
+  x:f64
+  y:f64
+end
+
+pub struct @CGSize
+  width:f64
+  height:f64
+end
+
+# 32-byte tightly packed 4xf64 HFA (passed/returned in d0..d3 on Apple Silicon ARM64).
+pub struct @CGRect
+  origin:@CGPoint
+  size:@CGSize
+end
+
+pub fn @cg_point_set(%p:i64, %x:f64, %y:f64) -> void eff[io]
+  block @entry
+    field.store @CGPoint.x %p %x
+    field.store @CGPoint.y %p %y
+    ret.void
+end
+
+pub fn @cg_size_set(%s:i64, %w:f64, %h:f64) -> void eff[io]
+  block @entry
+    field.store @CGSize.width %s %w
+    field.store @CGSize.height %s %h
+    ret.void
+end
+
+pub fn @cg_rect_set(%r:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> void eff[io]
+  block @entry
+    %orig:i64 = field.ptr @CGRect.origin %r
+    %sz:i64 = field.ptr @CGRect.size %r
+    field.store @CGPoint.x %orig %x
+    field.store @CGPoint.y %orig %y
+    field.store @CGSize.width %sz %w
+    field.store @CGSize.height %sz %h
+    ret.void
+end
+
+pub fn @cg_rect_width(%r:i64) -> f64 eff[io]
+  block @entry
+    %sz:i64 = field.ptr @CGRect.size %r
+    %w:f64 = field.load @CGSize.width %sz
+    ret.f64 %w
+end
+
+pub fn @cg_rect_height(%r:i64) -> f64 eff[io]
+  block @entry
+    %sz:i64 = field.ptr @CGRect.size %r
+    %h:f64 = field.load @CGSize.height %sz
+    ret.f64 %h
+end
+
+pub fn @cg_rect_area(%r:i64) -> f64 eff[io]
+  block @entry
+    %sz:i64 = field.ptr @CGRect.size %r
+    %w:f64 = field.load @CGSize.width %sz
+    %h:f64 = field.load @CGSize.height %sz
+    %a:f64 = mul.f64 %w %h
+    ret.f64 %a
+end
+
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceCreateDeviceRGB() -> i64 as "_CGColorSpaceCreateDeviceRGB"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceRelease(%space:i64) -> void as "_CGColorSpaceRelease"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGDataProviderCreateWithData(%info:i64, %data:i64, %size:i64, %release_cb:i64) -> i64 as "_CGDataProviderCreateWithData"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGDataProviderRelease(%provider:i64) -> void as "_CGDataProviderRelease"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageCreate(%width:i64, %height:i64, %bits_per_component:i64, %bits_per_pixel:i64, %bytes_per_row:i64, %space:i64, %bitmap_info:u32, %provider:i64, %decode:i64, %should_interpolate:bool, %intent:i32) -> i64 as "_CGImageCreate"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageRelease(%image:i64) -> void as "_CGImageRelease"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextSetRGBFillColor(%ctx:i64, %r:f64, %g:f64, %b:f64, %a:f64) -> void as "_CGContextSetRGBFillColor"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextFillRect(%ctx:i64, %rect:val(@CGRect)) -> void as "_CGContextFillRect"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextSetRGBStrokeColor(%ctx:i64, %r:f64, %g:f64, %b:f64, %a:f64) -> void as "_CGContextSetRGBStrokeColor"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextStrokeRect(%ctx:i64, %rect:val(@CGRect)) -> void as "_CGContextStrokeRect"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextSetLineWidth(%ctx:i64, %width:f64) -> void as "_CGContextSetLineWidth"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextFlush(%ctx:i64) -> void as "_CGContextFlush"
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGMainDisplayID() -> u32 as "_CGMainDisplayID"

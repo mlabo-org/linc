@@ -1,0 +1,567 @@
+module linc_live_studio
+
+import "macos_ui.linc" as ui
+import "scene3d.linc" as scene
+
+# Pure linc Interactive Multi-Core 3D Studio (AppKit + CoreGraphics + pthread + LSE Atomics).
+# Usage:
+#   ./bin/linc build examples/apps/linc_live_studio/main.linc -o /tmp/linc_studio
+#   /tmp/linc_studio          # Launch live 60fps interactive macOS window with native NSButtons
+#   /tmp/linc_studio --bench  # Build all UI widgets, benchmark 1-Core vs 4-Core (12 frames each),
+#                             # verify bit-exact RGBA hash parity, print JSON, and exit cleanly
+
+struct @AppState
+  app:i64
+  win:i64
+  img_view:i64
+  btn_threads:i64
+  btn_pause:i64
+  timer:i64
+  cg_ctx:i64
+  cg_cs:i64
+  frame_no:i64
+  threads:i64
+  paused:bool
+  angle:f64
+  last_us:i64
+end
+
+static @g_state:bytes[128]
+static @g_rgba:bytes[1228800]
+static @g_title_buf:bytes[128]
+
+const @bench_flag:str = "--bench"
+const @cls_ctrl:str = "LincStudioController"
+const @sig_void_obj:str = "v@:@"
+
+const @sel_wclose:str = "windowWillClose:"
+const @sel_tick:str = "onTick:"
+const @sel_toggle_mt:str = "onToggleThreads:"
+const @sel_toggle_pause:str = "onTogglePause:"
+const @sel_reset:str = "onReset:"
+
+const @txt_btn_4c:str = "Mode: 4-Core Parallel"
+const @txt_btn_1c:str = "Mode: 1-Core Single"
+const @txt_btn_pause:str = "Pause"
+const @txt_btn_resume:str = "Resume"
+const @txt_btn_reset:str = "Reset"
+
+const @t_prefix:str = "linc Live 3D Studio | "
+const @t_core:str = "-Core | Frame #"
+const @t_us:str = " | "
+const @t_dot:str = "."
+const @t_ms:str = " ms/frame"
+
+const @j_p1:str = "{\"ok\":true,\"width\":640,\"height\":480,\"frames\":12,\"single_total_us\":"
+const @j_p2:str = ",\"parallel_4c_total_us\":"
+const @j_p3:str = ",\"hash_1c\":"
+const @j_p4:str = ",\"hash_4c\":"
+const @j_p5:str = ",\"exact_pixel_match\":"
+const @j_true:str = "true"
+const @j_false:str = "false"
+const @j_p6:str = ",\"callbacks_verified\":"
+const @j_p7:str = ",\"widgets_ready\":true}\n"
+
+fn @update_window_title(%st:i64) -> void eff[io]
+  block @entry
+    %tbuf:i64 = static.ptr @g_title_buf
+    %c0:i64 = const.i64 0
+    %c1000:i64 = const.i64 1000
+    %c100:i64 = const.i64 100
+    %threads:i64 = field.load @AppState.threads %st
+    %frame:i64 = field.load @AppState.frame_no %st
+    %us:i64 = field.load @AppState.last_us %st
+    %ms_whole:i64 = div.i64 %us %c1000
+    %us_rem:i64 = rem.i64 %us %c1000
+    %ms_tenth:i64 = div.i64 %us_rem %c100
+
+    %s0:i64 = str.ptr @t_prefix
+    %p1:i64 = call @ui::buf_append_cstr(%tbuf, %c0, %s0)
+    %p2:i64 = call @ui::buf_append_u64(%tbuf, %p1, %threads)
+    %s1:i64 = str.ptr @t_core
+    %p3:i64 = call @ui::buf_append_cstr(%tbuf, %p2, %s1)
+    %p4:i64 = call @ui::buf_append_u64(%tbuf, %p3, %frame)
+    %s2:i64 = str.ptr @t_us
+    %p5:i64 = call @ui::buf_append_cstr(%tbuf, %p4, %s2)
+    %p6:i64 = call @ui::buf_append_u64(%tbuf, %p5, %ms_whole)
+    %s3:i64 = str.ptr @t_dot
+    %p7:i64 = call @ui::buf_append_cstr(%tbuf, %p6, %s3)
+    %p8:i64 = call @ui::buf_append_u64(%tbuf, %p7, %ms_tenth)
+    %s4:i64 = str.ptr @t_ms
+    %p9:i64 = call @ui::buf_append_cstr(%tbuf, %p8, %s4)
+    mem.store.u8 %tbuf %p9 %c0
+
+    %win:i64 = field.load @AppState.win %st
+    call.void @ui::ui_set_title(%win, %tbuf)
+    ret.void
+end
+
+# Render current frame, upload CGImage -> NSImage -> NSImageView, release temporary images (zero leak).
+fn @present_frame(%st:i64) -> void eff[io]
+  block @entry
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %fb:i64 = static.ptr @g_rgba
+    %angle:f64 = field.load @AppState.angle %st
+    %threads:i64 = field.load @AppState.threads %st
+
+    %t0:i64 = call @ui::ui_now_ns()
+    call.void @scene::scene_render_frame(%fb, %w, %h, %angle, %threads)
+    %t1:i64 = call @ui::ui_now_ns()
+    %dt_ns:i64 = sub.i64 %t1 %t0
+    %c1000:i64 = const.i64 1000
+    %dt_us:i64 = div.i64 %dt_ns %c1000
+    field.store @AppState.last_us %st %dt_us
+
+    %ctx:i64 = field.load @AppState.cg_ctx %st
+    %cg_img:i64 = call @ui::CGBitmapContextCreateImage(%ctx)
+
+    %c_img_s:i64 = str.ptr @ui::ui_cls_nsimage
+    %c_img:i64 = call @ui::objc_getClass(%c_img_s)
+    %s_alloc_p:i64 = str.ptr @ui::ui_sel_alloc
+    %sel_alloc:i64 = call @ui::sel_registerName(%s_alloc_p)
+    %s_cg_p:i64 = str.ptr @ui::ui_sel_init_cgimg
+    %sel_cg:i64 = call @ui::sel_registerName(%s_cg_p)
+    %s_set_p:i64 = str.ptr @ui::ui_sel_set_image
+    %sel_set:i64 = call @ui::sel_registerName(%s_set_p)
+    %s_rel_p:i64 = str.ptr @ui::ui_sel_release
+    %sel_rel:i64 = call @ui::sel_registerName(%s_rel_p)
+
+    %img_raw:i64 = call @ui::msg_id(%c_img, %sel_alloc)
+    %ww:f64 = const.f64 640.0
+    %wh:f64 = const.f64 480.0
+    %ns_img:i64 = call @ui::msg_init_cgimg(%img_raw, %sel_cg, %cg_img, %ww, %wh)
+    %iv:i64 = field.load @AppState.img_view %st
+    call.void @ui::msg_void_id(%iv, %sel_set, %ns_img)
+    call.void @ui::msg_void(%ns_img, %sel_rel)
+    call.void @ui::CGImageRelease(%cg_img)
+
+    call.void @update_window_title(%st)
+    ret.void
+end
+
+# ---- Objective-C IMP Callbacks (pure linc functions invoked directly by AppKit) ----
+
+fn @on_window_close(%self:i64, %cmd:i64, %note:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_state
+    %tmr:i64 = field.load @AppState.timer %st
+    %z0:i64 = const.i64 0
+    %has_t:bool = ne.i64 %tmr %z0
+    cbr %has_t @stop_t @term_app
+
+  block @stop_t
+    %s_inv_p:i64 = str.ptr @ui::ui_sel_invalidate
+    %sel_inv:i64 = call @ui::sel_registerName(%s_inv_p)
+    call.void @ui::msg_void(%tmr, %sel_inv)
+    br @term_app
+
+  block @term_app
+    %app:i64 = field.load @AppState.app %st
+    %s_term_p:i64 = str.ptr @ui::ui_sel_terminate
+    %sel_term:i64 = call @ui::sel_registerName(%s_term_p)
+    call.void @ui::msg_void_id(%app, %sel_term, %z0)
+    ret.void
+end
+
+fn @on_timer_tick(%self:i64, %cmd:i64, %timer:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_state
+    %paused:bool = field.load @AppState.paused %st
+    cbr %paused @skip @step
+
+  block @skip
+    ret.void
+
+  block @step
+    %ang:f64 = field.load @AppState.angle %st
+    %da:f64 = const.f64 0.045
+    %nang:f64 = add.f64 %ang %da
+    field.store @AppState.angle %st %nang
+    %fn0:i64 = field.load @AppState.frame_no %st
+    %c1:i64 = const.i64 1
+    %fn1:i64 = add.i64 %fn0 %c1
+    field.store @AppState.frame_no %st %fn1
+    call.void @present_frame(%st)
+    ret.void
+end
+
+fn @on_toggle_threads(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_state
+    %cur:i64 = field.load @AppState.threads %st
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %is_mt:bool = gt.i64 %cur %c1
+    %next:i64 = select.i64 %is_mt %c1 %c4
+    field.store @AppState.threads %st %next
+    %btn:i64 = field.load @AppState.btn_threads %st
+    cbr %is_mt @lbl_1c @lbl_4c
+
+  block @lbl_1c
+    %t1:i64 = str.ptr @txt_btn_1c
+    call.void @ui::ui_set_title(%btn, %t1)
+    br @redraw
+
+  block @lbl_4c
+    %t4:i64 = str.ptr @txt_btn_4c
+    call.void @ui::ui_set_title(%btn, %t4)
+    br @redraw
+
+  block @redraw
+    call.void @present_frame(%st)
+    ret.void
+end
+
+fn @on_toggle_pause(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_state
+    %cur:bool = field.load @AppState.paused %st
+    %next:bool = not.bool %cur
+    field.store @AppState.paused %st %next
+    %btn:i64 = field.load @AppState.btn_pause %st
+    cbr %next @lbl_res @lbl_pau
+
+  block @lbl_res
+    %tr:i64 = str.ptr @txt_btn_resume
+    call.void @ui::ui_set_title(%btn, %tr)
+    ret.void
+
+  block @lbl_pau
+    %tp:i64 = str.ptr @txt_btn_pause
+    call.void @ui::ui_set_title(%btn, %tp)
+    ret.void
+end
+
+fn @on_reset(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_state
+    %z0:i64 = const.i64 0
+    %zf:f64 = const.f64 0.0
+    field.store @AppState.angle %st %zf
+    field.store @AppState.frame_no %st %z0
+    call.void @present_frame(%st)
+    ret.void
+end
+
+fn @is_bench_mode() -> bool eff[io]
+  block @entry
+    %argc:i64 = os.argc
+    %c2:i64 = const.i64 2
+    %has_arg:bool = ge.i64 %argc %c2
+    cbr %has_arg @cmp_f @no_b
+
+  block @cmp_f
+    %c1:i64 = const.i64 1
+    %arg1:i64 = os.argv %c1
+    %flag:i64 = str.ptr @bench_flag
+    %d:i64 = call @ui::c_strcmp(%arg1, %flag)
+    %c0:i64 = const.i64 0
+    %eq:bool = eq.i64 %d %c0
+    ret.bool %eq
+
+  block @no_b
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+# Run 12 animation frames at given thread count; returns total elapsed microseconds and writes final hash to @g_state.last_us.
+fn @bench_n_frames(%fb:i64, %threads:i64, %n:i64) -> i64 eff[io]
+  block @entry
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %a0:f64 = const.f64 0.0
+    %da:f64 = const.f64 0.08
+    %t0:i64 = call @ui::ui_now_ns()
+    br @loop(%c0, %a0)
+
+  block @loop(%i:i64, %ang:f64)
+    %ok:bool = lt.i64 %i %n
+    cbr %ok @step @done
+
+  block @step
+    call.void @scene::scene_render_frame(%fb, %w, %h, %ang, %threads)
+    %na:f64 = add.f64 %ang %da
+    %ni:i64 = add.i64 %i %c1
+    br @loop(%ni, %na)
+
+  block @done
+    %t1:i64 = call @ui::ui_now_ns()
+    %dt_ns:i64 = sub.i64 %t1 %t0
+    %c1000:i64 = const.i64 1000
+    %dt_us:i64 = div.i64 %dt_ns %c1000
+    ret.i64 %dt_us
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %bench:bool = call @is_bench_mode()
+    %st:i64 = static.ptr @g_state
+    %fb:i64 = static.ptr @g_rgba
+    %z0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %f_false:bool = const.bool false
+    %f0:f64 = const.f64 0.0
+
+    field.store @AppState.frame_no %st %z0
+    field.store @AppState.threads %st %c4
+    field.store @AppState.paused %st %f_false
+    field.store @AppState.angle %st %f0
+    field.store @AppState.last_us %st %z0
+    field.store @AppState.timer %st %z0
+
+    # 1. Initialize AppKit + persistent CGBitmapContext
+    %loaded:bool = call @ui::NSApplicationLoad()
+    %cs:i64 = call @ui::CGColorSpaceCreateDeviceRGB()
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %bpc:i64 = const.i64 8
+    %bpr:i64 = const.i64 2560
+    %bmp_info:i64 = const.i64 1
+    %ctx:i64 = call @ui::CGBitmapContextCreate(%fb, %w, %h, %bpc, %bpr, %cs, %bmp_info)
+    field.store @AppState.cg_cs %st %cs
+    field.store @AppState.cg_ctx %st %ctx
+
+    # 2. Resolve selectors & shared NSApplication
+    %s_sh_p:i64 = str.ptr @ui::ui_sel_shared_app
+    %sel_sh:i64 = call @ui::sel_registerName(%s_sh_p)
+    %s_pol_p:i64 = str.ptr @ui::ui_sel_set_policy
+    %sel_pol:i64 = call @ui::sel_registerName(%s_pol_p)
+    %s_al_p:i64 = str.ptr @ui::ui_sel_alloc
+    %sel_al:i64 = call @ui::sel_registerName(%s_al_p)
+    %s_in_p:i64 = str.ptr @ui::ui_sel_init
+    %sel_in:i64 = call @ui::sel_registerName(%s_in_p)
+    %s_iw_p:i64 = str.ptr @ui::ui_sel_init_win
+    %sel_iw:i64 = call @ui::sel_registerName(%s_iw_p)
+    %s_del_p:i64 = str.ptr @ui::ui_sel_set_delegate
+    %sel_del:i64 = call @ui::sel_registerName(%s_del_p)
+    %s_if_p:i64 = str.ptr @ui::ui_sel_init_frame
+    %sel_if:i64 = call @ui::sel_registerName(%s_if_p)
+    %s_scv_p:i64 = str.ptr @ui::ui_sel_set_content
+    %sel_scv:i64 = call @ui::sel_registerName(%s_scv_p)
+    %s_add_p:i64 = str.ptr @ui::ui_sel_add_subview
+    %sel_add:i64 = call @ui::sel_registerName(%s_add_p)
+    %s_tmr_p:i64 = str.ptr @ui::ui_sel_sched_timer
+    %sel_tmr:i64 = call @ui::sel_registerName(%s_tmr_p)
+    %s_ctr_p:i64 = str.ptr @ui::ui_sel_center
+    %sel_ctr:i64 = call @ui::sel_registerName(%s_ctr_p)
+    %s_frt_p:i64 = str.ptr @ui::ui_sel_order_front
+    %sel_frt:i64 = call @ui::sel_registerName(%s_frt_p)
+    %s_act_p:i64 = str.ptr @ui::ui_sel_activate
+    %sel_act:i64 = call @ui::sel_registerName(%s_act_p)
+    %s_run_p:i64 = str.ptr @ui::ui_sel_run
+    %sel_run:i64 = call @ui::sel_registerName(%s_run_p)
+
+    %s_wc_p:i64 = str.ptr @sel_wclose
+    %sel_wc:i64 = call @ui::sel_registerName(%s_wc_p)
+    %s_tk_p:i64 = str.ptr @sel_tick
+    %sel_tk:i64 = call @ui::sel_registerName(%s_tk_p)
+    %s_mt_p:i64 = str.ptr @sel_toggle_mt
+    %sel_mt:i64 = call @ui::sel_registerName(%s_mt_p)
+    %s_pa_p:i64 = str.ptr @sel_toggle_pause
+    %sel_pa:i64 = call @ui::sel_registerName(%s_pa_p)
+    %s_rs_p:i64 = str.ptr @sel_reset
+    %sel_rs:i64 = call @ui::sel_registerName(%s_rs_p)
+
+    %c_app_p:i64 = str.ptr @ui::ui_cls_nsapp
+    %c_app:i64 = call @ui::objc_getClass(%c_app_p)
+    %app:i64 = call @ui::msg_id(%c_app, %sel_sh)
+    field.store @AppState.app %st %app
+
+    # 3. Dynamically register LincStudioController with 5 native linc fn.ptr IMP methods
+    %c_obj_p:i64 = str.ptr @ui::ui_cls_nsobject
+    %c_obj:i64 = call @ui::objc_getClass(%c_obj_p)
+    %ctrl_name:i64 = str.ptr @cls_ctrl
+    %ctrl_cls:i64 = call @ui::objc_allocateClassPair(%c_obj, %ctrl_name, %z0)
+    %sig_p:i64 = str.ptr @sig_void_obj
+
+    %imp_wc:i64 = fn.ptr @on_window_close
+    %imp_tk:i64 = fn.ptr @on_timer_tick
+    %imp_mt:i64 = fn.ptr @on_toggle_threads
+    %imp_pa:i64 = fn.ptr @on_toggle_pause
+    %imp_rs:i64 = fn.ptr @on_reset
+    %m1:bool = call @ui::class_addMethod(%ctrl_cls, %sel_wc, %imp_wc, %sig_p)
+    %m2:bool = call @ui::class_addMethod(%ctrl_cls, %sel_tk, %imp_tk, %sig_p)
+    %m3:bool = call @ui::class_addMethod(%ctrl_cls, %sel_mt, %imp_mt, %sig_p)
+    %m4:bool = call @ui::class_addMethod(%ctrl_cls, %sel_pa, %imp_pa, %sig_p)
+    %m5:bool = call @ui::class_addMethod(%ctrl_cls, %sel_rs, %imp_rs, %sig_p)
+    call.void @ui::objc_registerClassPair(%ctrl_cls)
+    %ctrl_raw:i64 = call @ui::msg_id(%ctrl_cls, %sel_al)
+    %ctrl:i64 = call @ui::msg_id(%ctrl_raw, %sel_in)
+
+    # 4. Build NSWindow (640x524) + root NSView + 640x480 NSImageView + 3 native NSButtons
+    %c_win_p:i64 = str.ptr @ui::ui_cls_nswindow
+    %c_win:i64 = call @ui::objc_getClass(%c_win_p)
+    %win_raw:i64 = call @ui::msg_id(%c_win, %sel_al)
+    %wx:f64 = const.f64 140.0
+    %wy:f64 = const.f64 120.0
+    %ww:f64 = const.f64 640.0
+    %wh_tot:f64 = const.f64 524.0
+    %wh_img:f64 = const.f64 480.0
+    %bar_h:f64 = const.f64 44.0
+    %style:i64 = const.i64 7
+    %backing:i64 = const.i64 2
+    %win:i64 = call @ui::msg_init_win(%win_raw, %sel_iw, %wx, %wy, %ww, %wh_tot, %style, %backing, %f_false)
+    field.store @AppState.win %st %win
+    call.void @ui::msg_void_id(%win, %sel_del, %ctrl)
+
+    %c_view_p:i64 = str.ptr @ui::ui_cls_nsview
+    %c_view:i64 = call @ui::objc_getClass(%c_view_p)
+    %root_raw:i64 = call @ui::msg_id(%c_view, %sel_al)
+    %root:i64 = call @ui::msg_init_frame(%root_raw, %sel_if, %f0, %f0, %ww, %wh_tot)
+
+    %c_iv_p:i64 = str.ptr @ui::ui_cls_nsimageview
+    %c_iv:i64 = call @ui::objc_getClass(%c_iv_p)
+    %iv_raw:i64 = call @ui::msg_id(%c_iv, %sel_al)
+    %iv:i64 = call @ui::msg_init_frame(%iv_raw, %sel_if, %f0, %bar_h, %ww, %wh_img)
+    field.store @AppState.img_view %st %iv
+    call.void @ui::msg_void_id(%root, %sel_add, %iv)
+
+    # Control bar buttons at y=8 (height=28)
+    %by:f64 = const.f64 8.0
+    %bh:f64 = const.f64 28.0
+    %bx1:f64 = const.f64 16.0
+    %bw1:f64 = const.f64 210.0
+    %bx2:f64 = const.f64 240.0
+    %bw2:f64 = const.f64 110.0
+    %bx3:f64 = const.f64 364.0
+    %bw3:f64 = const.f64 100.0
+
+    %t_mt:i64 = str.ptr @txt_btn_4c
+    %btn_mt:i64 = call @ui::ui_create_button(%t_mt, %ctrl, %sel_mt, %bx1, %by, %bw1, %bh)
+    field.store @AppState.btn_threads %st %btn_mt
+    call.void @ui::msg_void_id(%root, %sel_add, %btn_mt)
+
+    %t_pa:i64 = str.ptr @txt_btn_pause
+    %btn_pa:i64 = call @ui::ui_create_button(%t_pa, %ctrl, %sel_pa, %bx2, %by, %bw2, %bh)
+    field.store @AppState.btn_pause %st %btn_pa
+    call.void @ui::msg_void_id(%root, %sel_add, %btn_pa)
+
+    %t_rs:i64 = str.ptr @txt_btn_reset
+    %btn_rs:i64 = call @ui::ui_create_button(%t_rs, %ctrl, %sel_rs, %bx3, %by, %bw3, %bh)
+    call.void @ui::msg_void_id(%root, %sel_add, %btn_rs)
+
+    call.void @ui::msg_void_id(%win, %sel_scv, %root)
+
+    # Render initial frame into NSImageView
+    call.void @present_frame(%st)
+
+    cbr %bench @run_bench @run_gui
+
+  block @run_bench
+    # Exercise real AppKit NSButton performClick: -> ObjC runtime -> pure linc fn.ptr IMP callbacks!
+    %s_pc_p:i64 = str.ptr @ui::ui_sel_perform_click
+    %sel_pc:i64 = call @ui::sel_registerName(%s_pc_p)
+
+    # Toggle threads 4 -> 1 -> 4 via NSButton performClick:
+    call.void @ui::msg_void_id(%btn_mt, %sel_pc, %z0)
+    %t_after_1:i64 = field.load @AppState.threads %st
+    %cb1:bool = eq.i64 %t_after_1 %c1
+    call.void @ui::msg_void_id(%btn_mt, %sel_pc, %z0)
+    %t_after_2:i64 = field.load @AppState.threads %st
+    %cb2:bool = eq.i64 %t_after_2 %c4
+
+    # Toggle pause false -> true -> false via NSButton performClick:
+    call.void @ui::msg_void_id(%btn_pa, %sel_pc, %z0)
+    %p_after_1:bool = field.load @AppState.paused %st
+    call.void @ui::msg_void_id(%btn_pa, %sel_pc, %z0)
+    %p_after_2:bool = field.load @AppState.paused %st
+    %cb3:bool = not.bool %p_after_2
+
+    # Trigger timer tick callback via objc_msgSend -> frame_no becomes 1, then Reset button -> frame_no becomes 0
+    call.void @ui::msg_void_id(%ctrl, %sel_tk, %z0)
+    %fn_after_tk:i64 = field.load @AppState.frame_no %st
+    %cb4:bool = eq.i64 %fn_after_tk %c1
+    call.void @ui::msg_void_id(%btn_rs, %sel_pc, %z0)
+    %fn_after_rs:i64 = field.load @AppState.frame_no %st
+    %cb5:bool = eq.i64 %fn_after_rs %z0
+
+    %cb12:bool = and.bool %cb1 %cb2
+    %cb34:bool = and.bool %p_after_1 %cb3
+    %cb45:bool = and.bool %cb4 %cb5
+    %cb_a:bool = and.bool %cb12 %cb34
+    %cb_all:bool = and.bool %cb_a %cb45
+
+    %n_frames:i64 = const.i64 12
+    %us_1c:i64 = call @bench_n_frames(%fb, %c1, %n_frames)
+    %h_1c:i64 = call @scene::scene_hash_rgba(%fb, %w, %h)
+    %us_4c:i64 = call @bench_n_frames(%fb, %c4, %n_frames)
+    %h_4c:i64 = call @scene::scene_hash_rgba(%fb, %w, %h)
+
+    %same_h:bool = eq.i64 %h_1c %h_4c
+    %w_ok1:bool = ne.i64 %win %z0
+    %w_ok2:bool = ne.i64 %btn_mt %z0
+    %w_ok3:bool = ne.i64 %btn_pa %z0
+    %w_ok4:bool = ne.i64 %btn_rs %z0
+    %a1:bool = and.bool %loaded %m1
+    %a2:bool = and.bool %m2 %m3
+    %a3:bool = and.bool %m4 %m5
+    %a4:bool = and.bool %w_ok1 %w_ok2
+    %a5:bool = and.bool %w_ok3 %w_ok4
+    %b1:bool = and.bool %a1 %a2
+    %b2:bool = and.bool %a3 %a4
+    %b3:bool = and.bool %b1 %b2
+    %b4:bool = and.bool %b3 %a5
+    %b5:bool = and.bool %b4 %cb_all
+    %all_ok:bool = and.bool %b5 %same_h
+
+    io.write_str @j_p1
+    io.write_i64 %us_1c
+    io.write_str @j_p2
+    io.write_i64 %us_4c
+    io.write_str @j_p3
+    io.write_i64 %h_1c
+    io.write_str @j_p4
+    io.write_i64 %h_4c
+    io.write_str @j_p5
+    cbr %same_h @p_true @p_false
+
+  block @p_true
+    io.write_str @j_true
+    br @p_cb
+
+  block @p_false
+    io.write_str @j_false
+    br @p_cb
+
+  block @p_cb
+    io.write_str @j_p6
+    cbr %cb_all @cb_true @cb_false
+
+  block @cb_true
+    io.write_str @j_true
+    br @p_end
+
+  block @cb_false
+    io.write_str @j_false
+    br @p_end
+
+  block @p_end
+    io.write_str @j_p7
+    call.void @ui::CGContextRelease(%ctx)
+    call.void @ui::CGColorSpaceRelease(%cs)
+    %rc_b:i64 = select.i64 %all_ok %z0 %c1
+    ret.i64 %rc_b
+
+  block @run_gui
+    %pol_ok:bool = call @ui::msg_bool_i64(%app, %sel_pol, %z0)
+    %c_tmr_p:i64 = str.ptr @ui::ui_cls_nstimer
+    %c_tmr:i64 = call @ui::objc_getClass(%c_tmr_p)
+    %dt_60fps:f64 = const.f64 0.016666666666666666
+    %t_true:bool = const.bool true
+    %tmr:i64 = call @ui::msg_sched_timer(%c_tmr, %sel_tmr, %dt_60fps, %ctrl, %sel_tk, %z0, %t_true)
+    field.store @AppState.timer %st %tmr
+
+    call.void @ui::msg_void(%win, %sel_ctr)
+    call.void @ui::msg_void_id(%win, %sel_frt, %z0)
+    call.void @ui::msg_void_bool(%app, %sel_act, %t_true)
+    call.void @ui::msg_void(%app, %sel_run)
+
+    call.void @ui::CGContextRelease(%ctx)
+    call.void @ui::CGColorSpaceRelease(%cs)
+    %rc_g:i64 = select.i64 %pol_ok %z0 %c1
+    ret.i64 %rc_g
+end

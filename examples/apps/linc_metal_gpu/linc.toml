@@ -1,0 +1,6 @@
+[package]
+name = "linc-metal-gpu"
+version = "0.1.0"
+entry = "main.linc"
+kind = "cli"
+min_macos = "14.0"

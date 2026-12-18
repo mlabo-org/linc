@@ -1,0 +1,47 @@
+module keychain_probe
+
+import "std/sys.linc" as sys
+import "std/objc.linc" as objc
+import "std/security.linc" as sec
+
+# Safe, read-only macOS Security.framework Keychain probe:
+# Queries a nonexistent synthetic service/account and verifies OSStatus == -25300
+# (errSecItemNotFound) and human-readable SecCopyErrorMessageString without touching
+# any real user secrets or showing any UI prompt.
+
+const @probe_service:str = "org.linc.nonexistent.probe.test"
+const @probe_account:str = "linc_probe_none"
+const @lbl_status:str = "osstatus="
+const @lbl_msg:str = " msg="
+
+static @g_data_out:bytes[16]
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+
+    %sp:i64 = str.ptr @probe_service
+    %ap:i64 = str.ptr @probe_account
+    %out_p:i64 = static.ptr @g_data_out
+    %st:i64 = call @sec::keychain_find_generic(%sp, %ap, %out_p)
+
+    %emsg_ns:i64 = call @sec::SecCopyErrorMessageString(%st, %z)
+    %emsg_u8:i64 = call @objc::objc_nsstring_utf8(%emsg_ns)
+    %emsg_len:i64 = call @sys::c_strlen(%emsg_u8)
+
+    io.write_str @lbl_status
+    io.write_i64 %st
+    io.write_str @lbl_msg
+    io.write_buf %emsg_u8 %emsg_len
+    io.write_nl
+
+    call.void @objc::objc_release(%emsg_ns)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+
+    %exp:i64 = const.i64 -25300
+    %ok:bool = eq.i64 %st %exp
+    %rc:i64 = select.i64 %ok %z %one
+    ret.i64 %rc
+end

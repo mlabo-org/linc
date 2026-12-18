@@ -1,0 +1,58 @@
+module std_compression
+
+# macOS `/usr/lib/libcompression.dylib` buffer compression bindings.
+# Algorithm constants verified against `MacOSX.sdk/usr/include/compression.h`:
+#   COMPRESSION_LZ4   = 0x100 (256)
+#   COMPRESSION_ZLIB  = 0x205 (517)
+#   COMPRESSION_LZFSE = 0x801 (2049)
+
+pub extern "/usr/lib/libcompression.dylib" fn @compression_encode_buffer(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64, %scratch:i64, %algo:i32) -> i64 as "_compression_encode_buffer"
+pub extern "/usr/lib/libcompression.dylib" fn @compression_decode_buffer(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64, %scratch:i64, %algo:i32) -> i64 as "_compression_decode_buffer"
+
+pub fn @compress_lzfse(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 2049
+    %n:i64 = call @compression_encode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end
+
+pub fn @decompress_lzfse(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 2049
+    %n:i64 = call @compression_decode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end
+
+pub fn @compress_lz4(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 256
+    %n:i64 = call @compression_encode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end
+
+pub fn @decompress_lz4(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 256
+    %n:i64 = call @compression_decode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end
+
+pub fn @compress_zlib(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 517
+    %n:i64 = call @compression_encode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end
+
+pub fn @decompress_zlib(%dst:i64, %dst_size:i64, %src:i64, %src_size:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %algo:i64 = const.i64 517
+    %n:i64 = call @compression_decode_buffer(%dst, %dst_size, %src, %src_size, %z, %algo)
+    ret.i64 %n
+end

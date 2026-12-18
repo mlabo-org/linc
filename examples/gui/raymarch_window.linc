@@ -1,0 +1,443 @@
+module raymarch_window
+
+# Pure linc native macOS GUI application (zero clang / zero ld / zero external crates).
+# Renders a 640x480 3D shaded raymarched scene into a zero-fill static RGBA framebuffer,
+# wraps it via CoreGraphics CGBitmapContext -> CGImage -> NSImage -> NSImageView,
+# registers a native linc fn.ptr as NSWindowDelegate (`windowWillClose:`),
+# and opens a real AppKit NSWindow.
+#
+# Usage:
+#   linc build examples/gui/raymarch_window.linc -o /tmp/linc_gui
+#   /tmp/linc_gui           # Opens interactive macOS NSWindow (close window or Cmd+Q to exit)
+#   /tmp/linc_gui --smoke   # Builds real AppKit/CoreGraphics objects, prints JSON, and exits cleanly
+
+static @g_rgba:bytes[1228800]
+static @g_app_ref:bytes[16]
+
+const @win_title:str = "linc Native ARM64 Mach-O GUI (Zero clang/LLVM)"
+const @smoke_flag:str = "--smoke"
+
+const @cls_nsobject:str = "NSObject"
+const @cls_nsapp:str = "NSApplication"
+const @cls_nswindow:str = "NSWindow"
+const @cls_nsstring:str = "NSString"
+const @cls_nsimage:str = "NSImage"
+const @cls_nsimageview:str = "NSImageView"
+const @cls_delegate:str = "LincWindowDelegate"
+const @sig_void_obj:str = "v@:@"
+
+const @sel_shared_app:str = "sharedApplication"
+const @sel_set_policy:str = "setActivationPolicy:"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_init_win:str = "initWithContentRect:styleMask:backing:defer:"
+const @sel_set_title:str = "setTitle:"
+const @sel_set_delegate:str = "setDelegate:"
+const @sel_str_utf8:str = "stringWithUTF8String:"
+const @sel_init_cgimg:str = "initWithCGImage:size:"
+const @sel_init_frame:str = "initWithFrame:"
+const @sel_set_image:str = "setImage:"
+const @sel_set_content:str = "setContentView:"
+const @sel_content_view:str = "contentView"
+const @sel_center:str = "center"
+const @sel_order_front:str = "makeKeyAndOrderFront:"
+const @sel_activate:str = "activateIgnoringOtherApps:"
+const @sel_run:str = "run"
+const @sel_terminate:str = "terminate:"
+const @sel_win_close:str = "windowWillClose:"
+
+const @j_start:str = "{\"ok\":true,\"width\":"
+const @j_h:str = ",\"height\":"
+const @j_hash:str = ",\"rgba_fnv64\":"
+const @j_end:str = ",\"gui_ready\":true}\n"
+
+extern "/usr/lib/libSystem.B.dylib" fn @strcmp(%a:i64, %b:i64) -> i64
+
+extern "/usr/lib/libobjc.A.dylib" fn @objc_getClass(%name:i64) -> i64
+extern "/usr/lib/libobjc.A.dylib" fn @sel_registerName(%name:i64) -> i64
+extern "/usr/lib/libobjc.A.dylib" fn @objc_allocateClassPair(%super:i64, %name:i64, %extra:i64) -> i64
+extern "/usr/lib/libobjc.A.dylib" fn @class_addMethod(%cls:i64, %sel:i64, %imp:i64, %types:i64) -> bool
+extern "/usr/lib/libobjc.A.dylib" fn @objc_registerClassPair(%cls:i64) -> void
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_id(%obj:i64, %sel:i64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void(%obj:i64, %sel:i64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_id(%obj:i64, %sel:i64, %a:i64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_bool(%obj:i64, %sel:i64, %b:bool) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_id_ptr(%obj:i64, %sel:i64, %a:i64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool_i64(%obj:i64, %sel:i64, %v:i64) -> bool as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_win(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64, %style:i64, %backing:i64, %defer:bool) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_cgimg(%obj:i64, %sel:i64, %cg:i64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_frame(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+
+extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" fn @NSApplicationLoad() -> bool
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceCreateDeviceRGB() -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceRelease(%cs:i64) -> void
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGBitmapContextCreate(%data:i64, %w:i64, %h:i64, %bpc:i64, %bpr:i64, %cs:i64, %info:i64) -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGBitmapContextCreateImage(%ctx:i64) -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextRelease(%ctx:i64) -> void
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageRelease(%img:i64) -> void
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageGetWidth(%img:i64) -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageGetHeight(%img:i64) -> i64
+
+# Objective-C NSWindowDelegate IMP callback implemented directly in pure linc.
+fn @on_window_close(%self:i64, %cmd:i64, %note:i64) -> void eff[io]
+  block @entry
+    %app_slot:i64 = static.ptr @g_app_ref
+    %z0:i64 = const.i64 0
+    %app:i64 = mem.load.i64 %app_slot %z0
+    %sel_p:i64 = str.ptr @sel_terminate
+    %sel:i64 = call @sel_registerName(%sel_p)
+    call.void @msg_void_id(%app, %sel, %z0)
+    ret.void
+end
+
+fn @clamp01(%v:f64) -> f64 eff[pure]
+  block @entry
+    %z:f64 = const.f64 0.0
+    %o:f64 = const.f64 1.0
+    %ltz:bool = lt.f64 %v %z
+    %v1:f64 = select.f64 %ltz %z %v
+    %gto:bool = gt.f64 %v1 %o
+    %v2:f64 = select.f64 %gto %o %v1
+    ret.f64 %v2
+end
+
+fn @pack_rgba(%rf:f64, %gf:f64, %bf:f64) -> i64 eff[pure]
+  block @entry
+    %c255:f64 = const.f64 255.0
+    %r0:f64 = call @clamp01(%rf)
+    %g0:f64 = call @clamp01(%gf)
+    %b0:f64 = call @clamp01(%bf)
+    %rs:f64 = mul.f64 %r0 %c255
+    %gs:f64 = mul.f64 %g0 %c255
+    %bs:f64 = mul.f64 %b0 %c255
+    %ri:i64 = f64.to_i64 %rs
+    %gi:i64 = f64.to_i64 %gs
+    %bi:i64 = f64.to_i64 %bs
+    %s8:i64 = const.i64 8
+    %s16:i64 = const.i64 16
+    %alpha:i64 = const.i64 4278190080
+    %gsh:i64 = shl.i64 %gi %s8
+    %bsh:i64 = shl.i64 %bi %s16
+    %p0:i64 = or.i64 %ri %gsh
+    %p1:i64 = or.i64 %p0 %bsh
+    %p2:i64 = or.i64 %p1 %alpha
+    ret.i64 %p2
+end
+
+# Render a 640x480 shaded 3D sphere + horizon glow directly into @g_rgba and return FNV-1a 64-bit hash.
+fn @render_scene(%buf:i64, %w:i64, %h:i64) -> i64 eff[io]
+  block @entry
+    %wf:f64 = f64.from_i64 %w
+    %hf:f64 = f64.from_i64 %h
+    %f1:f64 = const.f64 1.0
+    %f2:f64 = const.f64 2.0
+    %f05:f64 = const.f64 0.5
+    %inv_h:f64 = div.f64 %f1 %hf
+    %aspect:f64 = div.f64 %wf %hf
+    %z_cam:f64 = const.f64 -3.0
+    %rad:f64 = const.f64 1.05
+    %eps:f64 = const.f64 0.001
+    %tmax:f64 = const.f64 10.0
+    %lx:f64 = const.f64 0.5773502691896258
+    %ly:f64 = const.f64 0.5773502691896258
+    %lz:f64 = const.f64 -0.5773502691896258
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %max_steps:i64 = const.i64 36
+    %fnv_init:i64 = const.i64 -3750763034362895579
+    %fnv_prime:i64 = const.i64 1099511628211
+    br @row(%c0, %c0, %fnv_init)
+
+  block @row(%py:i64, %byte_off:i64, %h_row:i64)
+    %ry_ok:bool = lt.i64 %py %h
+    cbr %ry_ok @row_prep @done
+
+  block @row_prep
+    %pyf:f64 = f64.from_i64 %py
+    %pyc:f64 = add.f64 %pyf %f05
+    %ny0:f64 = mul.f64 %pyc %inv_h
+    %ny1:f64 = mul.f64 %ny0 %f2
+    %vy:f64 = sub.f64 %f1 %ny1
+    br @col(%c0, %byte_off, %h_row)
+
+  block @col(%px:i64, %boff:i64, %h_col:i64)
+    %cx_ok:bool = lt.i64 %px %w
+    cbr %cx_ok @pix_init @row_next
+
+  block @pix_init
+    %pxf:f64 = f64.from_i64 %px
+    %pxc:f64 = add.f64 %pxf %f05
+    %nx0:f64 = div.f64 %pxc %wf
+    %nx1:f64 = fma.f64 %nx0 %f2 %f1
+    %fneg2:f64 = const.f64 -2.0
+    %nx2:f64 = add.f64 %nx1 %fneg2
+    %vx:f64 = mul.f64 %nx2 %aspect
+    %vz:f64 = const.f64 1.6
+    %d0:f64 = mul.f64 %vx %vx
+    %d1:f64 = fma.f64 %vy %vy %d0
+    %d2:f64 = fma.f64 %vz %vz %d1
+    %rlen:f64 = sqrt.f64 %d2
+    %inv_r:f64 = div.f64 %f1 %rlen
+    %rdx:f64 = mul.f64 %vx %inv_r
+    %rdy:f64 = mul.f64 %vy %inv_r
+    %rdz:f64 = mul.f64 %vz %inv_r
+    %t0:f64 = const.f64 0.0
+    br @march(%c0, %t0)
+
+  block @march(%step:i64, %t:f64)
+    %s_ok:bool = lt.f64 %t %tmax
+    %n_ok:bool = lt.i64 %step %max_steps
+    %go:bool = and.bool %s_ok %n_ok
+    cbr %go @m_step @miss
+
+  block @m_step
+    %qx:f64 = mul.f64 %rdx %t
+    %qy:f64 = mul.f64 %rdy %t
+    %qz:f64 = fma.f64 %rdz %t %z_cam
+    %q0:f64 = mul.f64 %qx %qx
+    %q1:f64 = fma.f64 %qy %qy %q0
+    %q2:f64 = fma.f64 %qz %qz %q1
+    %qlen:f64 = sqrt.f64 %q2
+    %dist:f64 = sub.f64 %qlen %rad
+    %hit_b:bool = lt.f64 %dist %eps
+    cbr %hit_b @hit @m_cont
+
+  block @m_cont
+    %nt:f64 = add.f64 %t %dist
+    %ns:i64 = add.i64 %step %c1
+    br @march(%ns, %nt)
+
+  block @hit
+    %inv_q:f64 = div.f64 %f1 %qlen
+    %nx:f64 = mul.f64 %qx %inv_q
+    %ny:f64 = mul.f64 %qy %inv_q
+    %nz:f64 = mul.f64 %qz %inv_q
+    %nd0:f64 = mul.f64 %nx %lx
+    %nd1:f64 = fma.f64 %ny %ly %nd0
+    %ndot:f64 = fma.f64 %nz %lz %nd1
+    %z0f:f64 = const.f64 0.0
+    %pos_d:bool = gt.f64 %ndot %z0f
+    %diff:f64 = select.f64 %pos_d %ndot %z0f
+    %sp2:f64 = mul.f64 %diff %diff
+    %sp4:f64 = mul.f64 %sp2 %sp2
+    %sp8:f64 = mul.f64 %sp4 %sp4
+    %amb:f64 = const.f64 0.14
+    %base_r:f64 = const.f64 0.20
+    %base_g:f64 = const.f64 0.72
+    %base_b:f64 = const.f64 0.96
+    %lit_r:f64 = fma.f64 %diff %base_r %amb
+    %lit_g:f64 = fma.f64 %diff %base_g %amb
+    %lit_b:f64 = fma.f64 %diff %base_b %amb
+    %spec_w:f64 = const.f64 0.65
+    %fr:f64 = fma.f64 %sp8 %spec_w %lit_r
+    %fg:f64 = fma.f64 %sp8 %spec_w %lit_g
+    %fb:f64 = fma.f64 %sp8 %spec_w %lit_b
+    %px_hit:i64 = call @pack_rgba(%fr, %fg, %fb)
+    br @store_px(%px_hit)
+
+  block @miss
+    # Smooth twilight gradient background
+    %gy:f64 = fma.f64 %vy %f05 %f05
+    %mr0:f64 = const.f64 0.08
+    %mr1:f64 = const.f64 0.12
+    %mg0:f64 = const.f64 0.10
+    %mg1:f64 = const.f64 0.18
+    %mb0:f64 = const.f64 0.18
+    %mb1:f64 = const.f64 0.34
+    %bgr:f64 = fma.f64 %gy %mr1 %mr0
+    %bgg:f64 = fma.f64 %gy %mg1 %mg0
+    %bgb:f64 = fma.f64 %gy %mb1 %mb0
+    %px_bg:i64 = call @pack_rgba(%bgr, %bgg, %bgb)
+    br @store_px(%px_bg)
+
+  block @store_px(%rgba:i64)
+    mem.store.u32 %buf %boff %rgba
+    %hx:i64 = xor.i64 %h_col %rgba
+    %nh:i64 = mul.i64 %hx %fnv_prime
+    %nboff:i64 = add.i64 %boff %c4
+    %npx:i64 = add.i64 %px %c1
+    br @col(%npx, %nboff, %nh)
+
+  block @row_next
+    %npy:i64 = add.i64 %py %c1
+    br @row(%npy, %boff, %h_col)
+
+  block @done
+    ret.i64 %h_row
+end
+
+fn @is_smoke_mode() -> bool eff[io]
+  block @entry
+    %argc:i64 = os.argc
+    %c2:i64 = const.i64 2
+    %has_arg:bool = ge.i64 %argc %c2
+    cbr %has_arg @cmp_flag @no_smoke
+
+  block @cmp_flag
+    %c1:i64 = const.i64 1
+    %arg1:i64 = os.argv %c1
+    %flag:i64 = str.ptr @smoke_flag
+    %diff:i64 = call @strcmp(%arg1, %flag)
+    %c0:i64 = const.i64 0
+    %eq:bool = eq.i64 %diff %c0
+    ret.bool %eq
+
+  block @no_smoke
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %smoke:bool = call @is_smoke_mode()
+
+    # 1. Render 640x480 RGBA framebuffer in pure linc
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %fb:i64 = static.ptr @g_rgba
+    %hash:i64 = call @render_scene(%fb, %w, %h)
+
+    # 2. Initialize AppKit & shared NSApplication
+    %loaded:bool = call @NSApplicationLoad()
+    %s_shared:i64 = str.ptr @sel_shared_app
+    %sel_shared:i64 = call @sel_registerName(%s_shared)
+    %s_policy:i64 = str.ptr @sel_set_policy
+    %sel_policy:i64 = call @sel_registerName(%s_policy)
+    %s_alloc:i64 = str.ptr @sel_alloc
+    %sel_alloc:i64 = call @sel_registerName(%s_alloc)
+    %s_init:i64 = str.ptr @sel_init
+    %sel_init:i64 = call @sel_registerName(%s_init)
+    %s_init_win:i64 = str.ptr @sel_init_win
+    %sel_init_win:i64 = call @sel_registerName(%s_init_win)
+    %s_title:i64 = str.ptr @sel_set_title
+    %sel_title:i64 = call @sel_registerName(%s_title)
+    %s_del:i64 = str.ptr @sel_set_delegate
+    %sel_del:i64 = call @sel_registerName(%s_del)
+    %s_utf8:i64 = str.ptr @sel_str_utf8
+    %sel_utf8:i64 = call @sel_registerName(%s_utf8)
+    %s_cgimg:i64 = str.ptr @sel_init_cgimg
+    %sel_cgimg:i64 = call @sel_registerName(%s_cgimg)
+    %s_frame:i64 = str.ptr @sel_init_frame
+    %sel_frame:i64 = call @sel_registerName(%s_frame)
+    %s_set_img:i64 = str.ptr @sel_set_image
+    %sel_set_img:i64 = call @sel_registerName(%s_set_img)
+    %s_set_cv:i64 = str.ptr @sel_set_content
+    %sel_set_cv:i64 = call @sel_registerName(%s_set_cv)
+    %s_cv:i64 = str.ptr @sel_content_view
+    %sel_cv:i64 = call @sel_registerName(%s_cv)
+    %s_center:i64 = str.ptr @sel_center
+    %sel_center:i64 = call @sel_registerName(%s_center)
+    %s_front:i64 = str.ptr @sel_order_front
+    %sel_front:i64 = call @sel_registerName(%s_front)
+    %s_act:i64 = str.ptr @sel_activate
+    %sel_act:i64 = call @sel_registerName(%s_act)
+    %s_run:i64 = str.ptr @sel_run
+    %sel_run:i64 = call @sel_registerName(%s_run)
+    %s_wclose:i64 = str.ptr @sel_win_close
+    %sel_wclose:i64 = call @sel_registerName(%s_wclose)
+
+    %c_app_s:i64 = str.ptr @cls_nsapp
+    %c_app:i64 = call @objc_getClass(%c_app_s)
+    %app:i64 = call @msg_id(%c_app, %sel_shared)
+    %app_slot:i64 = static.ptr @g_app_ref
+    %z0:i64 = const.i64 0
+    mem.store.i64 %app_slot %z0 %app
+
+    # 3. Dynamically register a native ObjC NSWindowDelegate backed by linc fn.ptr @on_window_close
+    %c_obj_s:i64 = str.ptr @cls_nsobject
+    %c_obj:i64 = call @objc_getClass(%c_obj_s)
+    %c_del_name:i64 = str.ptr @cls_delegate
+    %del_cls:i64 = call @objc_allocateClassPair(%c_obj, %c_del_name, %z0)
+    %imp_close:i64 = fn.ptr @on_window_close
+    %sig_p:i64 = str.ptr @sig_void_obj
+    %added:bool = call @class_addMethod(%del_cls, %sel_wclose, %imp_close, %sig_p)
+    call.void @objc_registerClassPair(%del_cls)
+    %del_raw:i64 = call @msg_id(%del_cls, %sel_alloc)
+    %delegate:i64 = call @msg_id(%del_raw, %sel_init)
+
+    # 4. Build CoreGraphics CGImage from @g_rgba (kCGImageAlphaPremultipliedLast = 1)
+    %cs:i64 = call @CGColorSpaceCreateDeviceRGB()
+    %bpc:i64 = const.i64 8
+    %bpr:i64 = const.i64 2560
+    %bmp_info:i64 = const.i64 1
+    %ctx:i64 = call @CGBitmapContextCreate(%fb, %w, %h, %bpc, %bpr, %cs, %bmp_info)
+    %cg_img:i64 = call @CGBitmapContextCreateImage(%ctx)
+    %cg_w:i64 = call @CGImageGetWidth(%cg_img)
+    %cg_h:i64 = call @CGImageGetHeight(%cg_img)
+
+    # 5. Create NSWindow + NSImage + NSImageView and attach framebuffer image
+    %c_win_s:i64 = str.ptr @cls_nswindow
+    %c_win:i64 = call @objc_getClass(%c_win_s)
+    %win_raw:i64 = call @msg_id(%c_win, %sel_alloc)
+    %wx:f64 = const.f64 160.0
+    %wy:f64 = const.f64 140.0
+    %ww:f64 = const.f64 640.0
+    %wh:f64 = const.f64 480.0
+    %style:i64 = const.i64 7
+    %backing:i64 = const.i64 2
+    %defer_f:bool = const.bool false
+    %win:i64 = call @msg_init_win(%win_raw, %sel_init_win, %wx, %wy, %ww, %wh, %style, %backing, %defer_f)
+
+    %c_str_s:i64 = str.ptr @cls_nsstring
+    %c_str:i64 = call @objc_getClass(%c_str_s)
+    %t_raw:i64 = str.ptr @win_title
+    %ns_title:i64 = call @msg_id_ptr(%c_str, %sel_utf8, %t_raw)
+    call.void @msg_void_id(%win, %sel_title, %ns_title)
+    call.void @msg_void_id(%win, %sel_del, %delegate)
+
+    %c_img_s:i64 = str.ptr @cls_nsimage
+    %c_img:i64 = call @objc_getClass(%c_img_s)
+    %img_raw:i64 = call @msg_id(%c_img, %sel_alloc)
+    %ns_img:i64 = call @msg_init_cgimg(%img_raw, %sel_cgimg, %cg_img, %ww, %wh)
+
+    %c_iv_s:i64 = str.ptr @cls_nsimageview
+    %c_iv:i64 = call @objc_getClass(%c_iv_s)
+    %iv_raw:i64 = call @msg_id(%c_iv, %sel_alloc)
+    %fz:f64 = const.f64 0.0
+    %iv:i64 = call @msg_init_frame(%iv_raw, %sel_frame, %fz, %fz, %ww, %wh)
+    call.void @msg_void_id(%iv, %sel_set_img, %ns_img)
+    call.void @msg_void_id(%win, %sel_set_cv, %iv)
+    %cv_check:i64 = call @msg_id(%win, %sel_cv)
+
+    call.void @CGImageRelease(%cg_img)
+    call.void @CGContextRelease(%ctx)
+    call.void @CGColorSpaceRelease(%cs)
+
+    cbr %smoke @smoke_exit @interactive_run
+
+  block @smoke_exit
+    %ok_w:bool = eq.i64 %cg_w %w
+    %ok_h:bool = eq.i64 %cg_h %h
+    %ok_win:bool = ne.i64 %win %z0
+    %ok_cv:bool = eq.i64 %cv_check %iv
+    %o1:bool = and.bool %ok_w %ok_h
+    %o2:bool = and.bool %ok_win %ok_cv
+    %o3:bool = and.bool %o1 %o2
+    %o4:bool = and.bool %o3 %loaded
+    %ok_all:bool = and.bool %o4 %added
+
+    io.write_str @j_start
+    io.write_i64 %cg_w
+    io.write_str @j_h
+    io.write_i64 %cg_h
+    io.write_str @j_hash
+    io.write_i64 %hash
+    io.write_str @j_end
+
+    %c1:i64 = const.i64 1
+    %rc:i64 = select.i64 %ok_all %z0 %c1
+    ret.i64 %rc
+
+  block @interactive_run
+    %pol_ok:bool = call @msg_bool_i64(%app, %sel_policy, %z0)
+    call.void @msg_void(%win, %sel_center)
+    call.void @msg_void_id(%win, %sel_front, %z0)
+    %t_true:bool = const.bool true
+    call.void @msg_void_bool(%app, %sel_act, %t_true)
+    call.void @msg_void(%app, %sel_run)
+    %c1_r:i64 = const.i64 1
+    %rc_r:i64 = select.i64 %pol_ok %z0 %c1_r
+    ret.i64 %rc_r
+end

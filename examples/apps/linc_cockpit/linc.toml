@@ -1,0 +1,22 @@
+[package]
+name = "linc-cockpit"
+version = "1.0.0"
+entry = "main.linc"
+kind = "gui"
+min_macos = "14.0"
+
+[profile.dev]
+opt = true
+debug_checks = true
+
+[profile.release]
+opt = true
+debug_checks = false
+
+[bundle]
+app_name = "LincCockpit"
+bundle_id = "org.mlabo.linc-cockpit"
+resources = ["assets/index.html"]
+frameworks = ["build/libwave_harmonic.dylib", "build/libwave_pulse.dylib", "build/libwave_chaos.dylib"]
+high_resolution = true
+menu_bar_only = false

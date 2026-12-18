@@ -1,0 +1,458 @@
+module scene3d
+
+# 4-Core Lock-Free Work-Stealing 3D Raytracer in pure linc.
+# Renders a metallic bouncing sphere + checkerboard floor + soft shadow + orbiting light
+# into a 640x480 RGBA framebuffer. 1-core and 4-core modes produce bit-identical pixels.
+
+struct @RenderJob
+  buf:i64
+  width:i64
+  height:i64
+  next_row:i64
+  lx:f64
+  ly:f64
+  lz:f64
+  sphere_y:f64
+  sphere_x:f64
+end
+
+static @g_render_job:bytes[128]
+static @g_worker_tids:bytes[64]
+
+extern "/usr/lib/libSystem.B.dylib" fn @pthread_create(%tid_ptr:i64, %attr:i64, %start_fn:i64, %arg:i64) -> i64
+extern "/usr/lib/libSystem.B.dylib" fn @pthread_join(%tid:i64, %ret_ptr:i64) -> i64
+extern "/usr/lib/libSystem.B.dylib" fn @cos(%x:f64) -> f64
+extern "/usr/lib/libSystem.B.dylib" fn @sin(%x:f64) -> f64
+
+fn @sc_clamp01(%v:f64) -> f64 eff[pure]
+  block @entry
+    %z:f64 = const.f64 0.0
+    %o:f64 = const.f64 1.0
+    %ltz:bool = lt.f64 %v %z
+    %v1:f64 = select.f64 %ltz %z %v
+    %gto:bool = gt.f64 %v1 %o
+    %v2:f64 = select.f64 %gto %o %v1
+    ret.f64 %v2
+end
+
+fn @sc_pack_rgba(%rf:f64, %gf:f64, %bf:f64) -> i64 eff[pure]
+  block @entry
+    %c255:f64 = const.f64 255.0
+    %r0:f64 = call @sc_clamp01(%rf)
+    %g0:f64 = call @sc_clamp01(%gf)
+    %b0:f64 = call @sc_clamp01(%bf)
+    %rs:f64 = mul.f64 %r0 %c255
+    %gs:f64 = mul.f64 %g0 %c255
+    %bs:f64 = mul.f64 %b0 %c255
+    %ri:i64 = f64.to_i64 %rs
+    %gi:i64 = f64.to_i64 %gs
+    %bi:i64 = f64.to_i64 %bs
+    %s8:i64 = const.i64 8
+    %s16:i64 = const.i64 16
+    %alpha:i64 = const.i64 4278190080
+    %gsh:i64 = shl.i64 %gi %s8
+    %bsh:i64 = shl.i64 %bi %s16
+    %p0:i64 = or.i64 %ri %gsh
+    %p1:i64 = or.i64 %p0 %bsh
+    %p2:i64 = or.i64 %p1 %alpha
+    ret.i64 %p2
+end
+
+# Render rows `[y_start, y_end)` deterministically using @g_render_job parameters.
+fn @render_row_band(%job:i64, %y_start:i64, %y_end:i64) -> void eff[io]
+  block @entry
+    %buf:i64 = field.load @RenderJob.buf %job
+    %w:i64 = field.load @RenderJob.width %job
+    %h:i64 = field.load @RenderJob.height %job
+    %lx:f64 = field.load @RenderJob.lx %job
+    %ly:f64 = field.load @RenderJob.ly %job
+    %lz:f64 = field.load @RenderJob.lz %job
+    %sy:f64 = field.load @RenderJob.sphere_y %job
+    %sx:f64 = field.load @RenderJob.sphere_x %job
+
+    %wf:f64 = f64.from_i64 %w
+    %hf:f64 = f64.from_i64 %h
+    %f0:f64 = const.f64 0.0
+    %f05:f64 = const.f64 0.5
+    %f1:f64 = const.f64 1.0
+    %f2:f64 = const.f64 2.0
+    %fneg2:f64 = const.f64 -2.0
+    %inv_h:f64 = div.f64 %f1 %hf
+    %inv_w:f64 = div.f64 %f1 %wf
+    %aspect:f64 = div.f64 %wf %hf
+    %cam_y:f64 = const.f64 0.65
+    %cam_z:f64 = const.f64 -3.6
+    %rad:f64 = const.f64 0.95
+    %rad2:f64 = mul.f64 %rad %rad
+    %floor_y:f64 = const.f64 -1.0
+    %vz:f64 = const.f64 1.65
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %row_stride:i64 = mul.i64 %w %c4
+    br @row(%y_start)
+
+  block @row(%py:i64)
+    %ry_ok:bool = lt.i64 %py %y_end
+    cbr %ry_ok @row_prep @done
+
+  block @row_prep
+    %pyf:f64 = f64.from_i64 %py
+    %pyc:f64 = add.f64 %pyf %f05
+    %ny0:f64 = mul.f64 %pyc %inv_h
+    %ny1:f64 = mul.f64 %ny0 %f2
+    %vy:f64 = sub.f64 %f1 %ny1
+    %row_off:i64 = mul.i64 %py %row_stride
+    br @col(%c0, %row_off)
+
+  block @col(%px:i64, %boff:i64)
+    %cx_ok:bool = lt.i64 %px %w
+    cbr %cx_ok @trace @row_next
+
+  block @trace
+    %pxf:f64 = f64.from_i64 %px
+    %pxc:f64 = add.f64 %pxf %f05
+    %nx0:f64 = mul.f64 %pxc %inv_w
+    %nx1:f64 = fma.f64 %nx0 %f2 %f1
+    %nx2:f64 = add.f64 %nx1 %fneg2
+    %vx:f64 = mul.f64 %nx2 %aspect
+    %d0:f64 = mul.f64 %vx %vx
+    %d1:f64 = fma.f64 %vy %vy %d0
+    %d2:f64 = fma.f64 %vz %vz %d1
+    %rlen:f64 = sqrt.f64 %d2
+    %inv_r:f64 = div.f64 %f1 %rlen
+    %rdx:f64 = mul.f64 %vx %inv_r
+    %rdy:f64 = mul.f64 %vy %inv_r
+    %rdz:f64 = mul.f64 %vz %inv_r
+
+    # Analytic ray-sphere intersection: O=(0, cam_y, cam_z), C=(sx, sy, 0)
+    %ocx:f64 = neg.f64 %sx
+    %ocy:f64 = sub.f64 %cam_y %sy
+    %ocz:f64 = add.f64 %cam_z %f0
+    %b0:f64 = mul.f64 %ocx %rdx
+    %b1:f64 = fma.f64 %ocy %rdy %b0
+    %hb:f64 = fma.f64 %ocz %rdz %b1
+    %cc0:f64 = mul.f64 %ocx %ocx
+    %cc1:f64 = fma.f64 %ocy %ocy %cc0
+    %cc2:f64 = fma.f64 %ocz %ocz %cc1
+    %c_val:f64 = sub.f64 %cc2 %rad2
+    %hb2:f64 = mul.f64 %hb %hb
+    %disc:f64 = sub.f64 %hb2 %c_val
+    %has_sph:bool = gt.f64 %disc %f0
+    cbr %has_sph @check_sph_t @check_floor
+
+  block @check_sph_t
+    %sq:f64 = sqrt.f64 %disc
+    %nhb:f64 = neg.f64 %hb
+    %t_sph:f64 = sub.f64 %nhb %sq
+    %eps_t:f64 = const.f64 0.01
+    %t_pos:bool = gt.f64 %t_sph %eps_t
+    cbr %t_pos @shade_sphere @check_floor
+
+  block @shade_sphere
+    %hx:f64 = mul.f64 %rdx %t_sph
+    %hy:f64 = fma.f64 %rdy %t_sph %cam_y
+    %hz:f64 = fma.f64 %rdz %t_sph %cam_z
+    %inv_rad:f64 = div.f64 %f1 %rad
+    %nx_raw:f64 = sub.f64 %hx %sx
+    %ny_raw:f64 = sub.f64 %hy %sy
+    %nx:f64 = mul.f64 %nx_raw %inv_rad
+    %ny:f64 = mul.f64 %ny_raw %inv_rad
+    %nz:f64 = mul.f64 %hz %inv_rad
+
+    %nd0:f64 = mul.f64 %nx %lx
+    %nd1:f64 = fma.f64 %ny %ly %nd0
+    %ndot:f64 = fma.f64 %nz %lz %nd1
+    %pos_nd:bool = gt.f64 %ndot %f0
+    %diff:f64 = select.f64 %pos_nd %ndot %f0
+
+    # Blinn-Phong specular highlight (half-vector approx with view=-rd)
+    %hvx:f64 = sub.f64 %lx %rdx
+    %hvy:f64 = sub.f64 %ly %rdy
+    %hvz:f64 = sub.f64 %lz %rdz
+    %hv0:f64 = mul.f64 %hvx %hvx
+    %hv1:f64 = fma.f64 %hvy %hvy %hv0
+    %hv2:f64 = fma.f64 %hvz %hvz %hv1
+    %hvlen:f64 = sqrt.f64 %hv2
+    %inv_hv:f64 = div.f64 %f1 %hvlen
+    %nh0:f64 = mul.f64 %nx %hvx
+    %nh1:f64 = fma.f64 %ny %hvy %nh0
+    %nh2:f64 = fma.f64 %nz %hvz %nh1
+    %nh_raw:f64 = mul.f64 %nh2 %inv_hv
+    %pos_nh:bool = gt.f64 %nh_raw %f0
+    %nh:f64 = select.f64 %pos_nh %nh_raw %f0
+    %sp2:f64 = mul.f64 %nh %nh
+    %sp4:f64 = mul.f64 %sp2 %sp2
+    %sp8:f64 = mul.f64 %sp4 %sp4
+    %sp16:f64 = mul.f64 %sp8 %sp8
+    %sp32:f64 = mul.f64 %sp16 %sp16
+
+    # Fresnel rim glow
+    %nv0:f64 = mul.f64 %nx %rdx
+    %nv1:f64 = fma.f64 %ny %rdy %nv0
+    %nv2:f64 = fma.f64 %nz %rdz %nv1
+    %rim0:f64 = add.f64 %f1 %nv2
+    %rim_pos:bool = gt.f64 %rim0 %f0
+    %rim1:f64 = select.f64 %rim_pos %rim0 %f0
+    %rim2:f64 = mul.f64 %rim1 %rim1
+    %rim3:f64 = mul.f64 %rim2 %rim1
+
+    %amb_r:f64 = const.f64 0.08
+    %amb_g:f64 = const.f64 0.14
+    %amb_b:f64 = const.f64 0.22
+    %kd_r:f64 = const.f64 0.16
+    %kd_g:f64 = const.f64 0.68
+    %kd_b:f64 = const.f64 0.94
+    %r_d:f64 = fma.f64 %diff %kd_r %amb_r
+    %g_d:f64 = fma.f64 %diff %kd_g %amb_g
+    %b_d:f64 = fma.f64 %diff %kd_b %amb_b
+
+    %rim_w:f64 = const.f64 0.35
+    %r_r:f64 = fma.f64 %rim3 %rim_w %r_d
+    %g_r:f64 = fma.f64 %rim3 %rim_w %g_d
+    %b_r:f64 = fma.f64 %rim3 %rim_w %b_d
+
+    %sp_w:f64 = const.f64 0.90
+    %sr:f64 = fma.f64 %sp32 %sp_w %r_r
+    %sg:f64 = fma.f64 %sp32 %sp_w %g_r
+    %sb:f64 = fma.f64 %sp32 %sp_w %b_r
+    %px_s:i64 = call @sc_pack_rgba(%sr, %sg, %sb)
+    br @store_px(%px_s)
+
+  block @check_floor
+    %neg_eps:f64 = const.f64 -0.001
+    %down:bool = lt.f64 %rdy %neg_eps
+    cbr %down @shade_floor @shade_sky
+
+  block @shade_floor
+    %dy_fl:f64 = sub.f64 %floor_y %cam_y
+    %tf:f64 = div.f64 %dy_fl %rdy
+    %max_tf:f64 = const.f64 28.0
+    %near_fl:bool = lt.f64 %tf %max_tf
+    cbr %near_fl @floor_hit @shade_sky
+
+  block @floor_hit
+    %fx:f64 = mul.f64 %rdx %tf
+    %fz:f64 = fma.f64 %rdz %tf %cam_z
+    # Checkerboard via floor(fx + 100) + floor(fz + 100) parity
+    %bias:f64 = const.f64 100.0
+    %fxb:f64 = add.f64 %fx %bias
+    %fzb:f64 = add.f64 %fz %bias
+    %ix:i64 = f64.to_i64 %fxb
+    %iz:i64 = f64.to_i64 %fzb
+    %ixz:i64 = add.i64 %ix %iz
+    %bit0:i64 = and.i64 %ixz %c1
+    %is_light:bool = eq.i64 %bit0 %c0
+    %chk_hi:f64 = const.f64 0.72
+    %chk_lo:f64 = const.f64 0.22
+    %albedo:f64 = select.f64 %is_light %chk_hi %chk_lo
+
+    # Shadow test from floor point toward light against sphere
+    %scx:f64 = sub.f64 %fx %sx
+    %scy:f64 = sub.f64 %floor_y %sy
+    %scz:f64 = add.f64 %fz %f0
+    %sb0:f64 = mul.f64 %scx %lx
+    %sb1:f64 = fma.f64 %scy %ly %sb0
+    %shb:f64 = fma.f64 %scz %lz %sb1
+    %scc0:f64 = mul.f64 %scx %scx
+    %scc1:f64 = fma.f64 %scy %scy %scc0
+    %scc2:f64 = fma.f64 %scz %scz %scc1
+    %sc_val:f64 = sub.f64 %scc2 %rad2
+    %shb2:f64 = mul.f64 %shb %shb
+    %sdisc:f64 = sub.f64 %shb2 %sc_val
+    %s_in_front:bool = lt.f64 %shb %f0
+    %s_hit_b:bool = gt.f64 %sdisc %f0
+    %in_shadow:bool = and.bool %s_in_front %s_hit_b
+    %sh_dark:f64 = const.f64 0.30
+    %sh_lit:f64 = const.f64 1.0
+    %sh_mul:f64 = select.f64 %in_shadow %sh_dark %sh_lit
+
+    # Distance fog into twilight sky
+    %fog_k:f64 = const.f64 0.045
+    %fog0:f64 = mul.f64 %tf %fog_k
+    %fog:f64 = call @sc_clamp01(%fog0)
+    %inv_fog:f64 = sub.f64 %f1 %fog
+    %fl_lit:f64 = mul.f64 %albedo %sh_mul
+    %fl_r0:f64 = mul.f64 %fl_lit %inv_fog
+    %fl_g0:f64 = mul.f64 %fl_lit %inv_fog
+    %fl_b0:f64 = mul.f64 %fl_lit %inv_fog
+    %sky_r:f64 = const.f64 0.11
+    %sky_g:f64 = const.f64 0.14
+    %sky_b:f64 = const.f64 0.24
+    %fl_r:f64 = fma.f64 %fog %sky_r %fl_r0
+    %fl_g:f64 = fma.f64 %fog %sky_g %fl_g0
+    %fl_b:f64 = fma.f64 %fog %sky_b %fl_b0
+    %px_fl:i64 = call @sc_pack_rgba(%fl_r, %fl_g, %fl_b)
+    br @store_px(%px_fl)
+
+  block @shade_sky
+    %gy:f64 = fma.f64 %vy %f05 %f05
+    %mr0:f64 = const.f64 0.07
+    %mr1:f64 = const.f64 0.14
+    %mg0:f64 = const.f64 0.09
+    %mg1:f64 = const.f64 0.20
+    %mb0:f64 = const.f64 0.18
+    %mb1:f64 = const.f64 0.36
+    %bgr:f64 = fma.f64 %gy %mr1 %mr0
+    %bgg:f64 = fma.f64 %gy %mg1 %mg0
+    %bgb:f64 = fma.f64 %gy %mb1 %mb0
+    %px_bg:i64 = call @sc_pack_rgba(%bgr, %bgg, %bgb)
+    br @store_px(%px_bg)
+
+  block @store_px(%rgba:i64)
+    mem.store.u32 %buf %boff %rgba
+    %nboff:i64 = add.i64 %boff %c4
+    %npx:i64 = add.i64 %px %c1
+    br @col(%npx, %nboff)
+
+  block @row_next
+    %npy:i64 = add.i64 %py %c1
+    br @row(%npy)
+
+  block @done
+    ret.void
+end
+
+# Lock-free work-stealing worker: dynamically claims 16-row bands via `atomic.add.i64`.
+fn @scene_worker(%job:i64) -> i64 eff[io]
+  block @entry
+    %p_next:i64 = field.ptr @RenderJob.next_row %job
+    %h:i64 = field.load @RenderJob.height %job
+    %band:i64 = const.i64 16
+    br @claim
+
+  block @claim
+    %y0:i64 = atomic.add.i64 %p_next %band
+    %ok:bool = lt.i64 %y0 %h
+    cbr %ok @work @exit
+
+  block @work
+    %y1_raw:i64 = add.i64 %y0 %band
+    %over:bool = gt.i64 %y1_raw %h
+    %y1:i64 = select.i64 %over %h %y1_raw
+    call.void @render_row_band(%job, %y0, %y1)
+    br @claim
+
+  block @exit
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+
+# Render one full frame at animation `angle` using `threads` (1 or 4).
+pub fn @scene_render_frame(%buf:i64, %w:i64, %h:i64, %angle:f64, %threads:i64) -> void eff[io]
+  block @entry
+    %job:i64 = static.ptr @g_render_job
+    field.store @RenderJob.buf %job %buf
+    field.store @RenderJob.width %job %w
+    field.store @RenderJob.height %job %h
+    %p_next:i64 = field.ptr @RenderJob.next_row %job
+    %c0:i64 = const.i64 0
+    atomic.store.i64 %p_next %c0
+
+    # Orbiting light + gently floating/swaying sphere
+    %ca:f64 = call @cos(%angle)
+    %sa:f64 = call @sin(%angle)
+    %two:f64 = const.f64 2.0
+    %a2:f64 = mul.f64 %angle %two
+    %sa2:f64 = call @sin(%a2)
+    %l_rad:f64 = const.f64 0.72
+    %lx_raw:f64 = mul.f64 %ca %l_rad
+    %ly_raw:f64 = const.f64 0.85
+    %lz_bias:f64 = const.f64 -0.45
+    %lz_amp:f64 = const.f64 0.45
+    %lz_raw:f64 = fma.f64 %sa %lz_amp %lz_bias
+    %ll0:f64 = mul.f64 %lx_raw %lx_raw
+    %ll1:f64 = fma.f64 %ly_raw %ly_raw %ll0
+    %ll2:f64 = fma.f64 %lz_raw %lz_raw %ll1
+    %llen:f64 = sqrt.f64 %ll2
+    %f1:f64 = const.f64 1.0
+    %inv_l:f64 = div.f64 %f1 %llen
+    %lx:f64 = mul.f64 %lx_raw %inv_l
+    %ly:f64 = mul.f64 %ly_raw %inv_l
+    %lz:f64 = mul.f64 %lz_raw %inv_l
+
+    %sy_base:f64 = const.f64 0.18
+    %sy_amp:f64 = const.f64 0.22
+    %sy:f64 = fma.f64 %sa2 %sy_amp %sy_base
+    %sx_amp:f64 = const.f64 0.38
+    %sx:f64 = mul.f64 %sa %sx_amp
+
+    field.store @RenderJob.lx %job %lx
+    field.store @RenderJob.ly %job %ly
+    field.store @RenderJob.lz %job %lz
+    field.store @RenderJob.sphere_y %job %sy
+    field.store @RenderJob.sphere_x %job %sx
+    atomic.fence
+
+    %c1:i64 = const.i64 1
+    %is_mt:bool = gt.i64 %threads %c1
+    cbr %is_mt @parallel @single
+
+  block @single
+    call.void @render_row_band(%job, %c0, %h)
+    ret.void
+
+  block @parallel
+    # Spawn (threads - 1) worker pthreads and let the main thread participate as worker #0.
+    %tids:i64 = static.ptr @g_worker_tids
+    %fn_w:i64 = fn.ptr @scene_worker
+    %extra:i64 = sub.i64 %threads %c1
+    %c8:i64 = const.i64 8
+    br @spawn(%c0)
+
+  block @spawn(%si:i64)
+    %more_s:bool = lt.i64 %si %extra
+    cbr %more_s @spawn_one @run_main_worker
+
+  block @spawn_one
+    %off:i64 = mul.i64 %si %c8
+    %slot:i64 = add.i64 %tids %off
+    %rc:i64 = call @pthread_create(%slot, %c0, %fn_w, %job)
+    %nsi:i64 = add.i64 %si %c1
+    br @spawn(%nsi)
+
+  block @run_main_worker
+    %w_rc:i64 = call @scene_worker(%job)
+    br @join(%c0)
+
+  block @join(%ji:i64)
+    %more_j:bool = lt.i64 %ji %extra
+    cbr %more_j @join_one @p_done
+
+  block @join_one
+    %joff:i64 = mul.i64 %ji %c8
+    %tid:i64 = mem.load.i64 %tids %joff
+    %jrc:i64 = call @pthread_join(%tid, %c0)
+    %nji:i64 = add.i64 %ji %c1
+    br @join(%nji)
+
+  block @p_done
+    atomic.fence
+    ret.void
+end
+
+# 64-bit FNV-1a hash over RGBA framebuffer (`w * h` u32 pixels) to prove bit-exact 1-core == 4-core parity.
+pub fn @scene_hash_rgba(%buf:i64, %w:i64, %h:i64) -> i64 eff[io]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c4:i64 = const.i64 4
+    %px_cnt:i64 = mul.i64 %w %h
+    %total_bytes:i64 = mul.i64 %px_cnt %c4
+    %fnv_init:i64 = const.i64 -3750763034362895579
+    %fnv_prime:i64 = const.i64 1099511628211
+    br @loop(%c0, %fnv_init)
+
+  block @loop(%off:i64, %acc:i64)
+    %ok:bool = lt.i64 %off %total_bytes
+    cbr %ok @step @done
+
+  block @step
+    %px:i64 = mem.load.u32 %buf %off
+    %hx:i64 = xor.i64 %acc %px
+    %nh:i64 = mul.i64 %hx %fnv_prime
+    %noff:i64 = add.i64 %off %c4
+    br @loop(%noff, %nh)
+
+  block @done
+    ret.i64 %acc
+end

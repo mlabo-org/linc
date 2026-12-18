@@ -1,0 +1,27 @@
+/target/
+/bin/
+*.linc.tmp
+*.linc.old
+*.app/
+*.dylib
+*.log
+.linc-cache/
+.DS_Store
+.env*
+/examples/apps/*/build/
+
+# Generated example binaries
+/examples/primes_and_collatz
+/examples/fibonacci_recursion
+/examples/mandelbrot
+/examples/json_guard
+/examples/logscan
+/examples/logscan_simd
+/examples/raymarch_rgba
+/examples/std_array_demo
+/examples/std_tier0_demo
+/examples/struct_module_demo
+/examples/ffi/*
+!/examples/ffi/*.linc
+/examples/gui/*
+!/examples/gui/*.linc

@@ -1,0 +1,15 @@
+module std_cf
+
+# macOS CoreFoundation.framework bindings (real GOT `extern static` symbols + C ABI functions).
+
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" static @kCFAllocatorDefault:i64 as "_kCFAllocatorDefault"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" static @kCFBooleanTrue:i64 as "_kCFBooleanTrue"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" static @kCFBooleanFalse:i64 as "_kCFBooleanFalse"
+
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFRetain(%cf:i64) -> i64 as "_CFRetain"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFRelease(%cf:i64) -> void as "_CFRelease"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFGetRetainCount(%cf:i64) -> i64 as "_CFGetRetainCount"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFEqual(%cf1:i64, %cf2:i64) -> bool as "_CFEqual"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFStringCreateWithCString(%alloc:i64, %cstr:i64, %encoding:u32) -> i64 as "_CFStringCreateWithCString"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFStringGetLength(%str_ref:i64) -> i64 as "_CFStringGetLength"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFStringGetCStringPtr(%str_ref:i64, %encoding:u32) -> i64 as "_CFStringGetCStringPtr"

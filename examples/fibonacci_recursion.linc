@@ -1,0 +1,74 @@
+module fibonacci_dual
+
+const @l_iter:str = "fib_iter(20) = "
+const @l_rec:str = "fib_rec(20)  = "
+const @l_min:str = "i64::MIN     = "
+
+fn @fib_iter(%n:i64) -> i64 eff[pure]
+  pre ge.i64 %n 0
+  pre le.i64 %n 92
+  post ge.i64 %ret 0
+  block @entry
+    %z:i64 = const.i64 0
+    %o:i64 = const.i64 1
+    br @loop(%z, %o, %n)
+  block @loop(%a:i64, %b:i64, %rem:i64)
+    %zero:i64 = const.i64 0
+    %done:bool = le.i64 %rem %zero
+    cbr %done @exit(%a) @step(%a, %b, %rem)
+  block @step(%ca:i64, %cb:i64, %crem:i64)
+    %next:i64 = add.i64 %ca %cb
+    %one:i64 = const.i64 1
+    %nrem:i64 = sub.i64 %crem %one
+    br @loop(%cb, %next, %nrem)
+  block @exit(%ans:i64)
+    ret.i64 %ans
+end
+
+fn @fib_rec(%n:i64) -> i64 eff[pure]
+  pre ge.i64 %n 0
+  pre le.i64 %n 25
+  post ge.i64 %ret 0
+  block @entry
+    %one:i64 = const.i64 1
+    %base:bool = le.i64 %n %one
+    cbr %base @ret_n @recurse
+  block @ret_n
+    ret.i64 %n
+  block @recurse
+    %d1:i64 = const.i64 1
+    %d2:i64 = const.i64 2
+    %n1:i64 = sub.i64 %n %d1
+    %n2:i64 = sub.i64 %n %d2
+    %r1:i64 = call @fib_rec(%n1)
+    %r2:i64 = call @fib_rec(%n2)
+    %sum:i64 = add.i64 %r1 %r2
+    ret.i64 %sum
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %twenty:i64 = const.i64 20
+    %vi:i64 = call @fib_iter(%twenty)
+    %vr:i64 = call @fib_rec(%twenty)
+    %min:i64 = const.i64 -9223372036854775808
+
+    io.write_str @l_iter
+    io.write_i64 %vi
+    io.write_nl
+    io.write_str @l_rec
+    io.write_i64 %vr
+    io.write_nl
+    io.write_str @l_min
+    io.write_i64 %min
+    io.write_nl
+
+    %same:bool = eq.i64 %vi %vr
+    %ok:i64 = const.i64 0
+    %err:i64 = const.i64 1
+    %code:i64 = select.i64 %same %ok %err
+    ret.i64 %code
+end
+
+test fib_iter_20 call @fib_iter(20) == 6765
+test fib_rec_20 call @fib_rec(20) == 6765

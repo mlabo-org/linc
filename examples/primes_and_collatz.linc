@@ -1,0 +1,133 @@
+module primes_and_collatz
+
+const @title:str = "=== linc ARM64 Native Showcase ===\n"
+const @p_lbl:str = "primes <= 100 : "
+const @c_lbl:str = "collatz(27) steps : "
+const @g_lbl:str = "gcd(1071, 462) : "
+const @x_lbl:str = "xor-checksum : "
+
+fn @is_prime(%n:i64) -> bool eff[pure]
+  block @entry
+    %two:i64 = const.i64 2
+    %lt2:bool = lt.i64 %n %two
+    cbr %lt2 @no @check(%two)
+  block @check(%d:i64)
+    %sq:i64 = mul.i64 %d %d
+    %done:bool = gt.i64 %sq %n
+    cbr %done @yes @div_step(%d)
+  block @div_step(%d2:i64)
+    %r:i64 = rem.i64 %n %d2
+    %z:i64 = const.i64 0
+    %divisible:bool = eq.i64 %r %z
+    %one:i64 = const.i64 1
+    %nd:i64 = add.i64 %d2 %one
+    cbr %divisible @no @check(%nd)
+  block @yes
+    %t:bool = const.bool true
+    ret.bool %t
+  block @no
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @count_primes(%limit:i64) -> i64 eff[pure]
+  pre ge.i64 %limit 0
+  post ge.i64 %ret 0
+  block @entry
+    %start:i64 = const.i64 2
+    %zero:i64 = const.i64 0
+    br @loop(%start, %zero)
+  block @loop(%i:i64, %acc:i64)
+    %done:bool = gt.i64 %i %limit
+    cbr %done @exit(%acc) @body(%i, %acc)
+  block @body(%ci:i64, %cacc:i64)
+    %p:bool = call @is_prime(%ci)
+    %one:i64 = const.i64 1
+    %zero2:i64 = const.i64 0
+    %inc:i64 = select.i64 %p %one %zero2
+    %nacc:i64 = add.i64 %cacc %inc
+    %ni:i64 = add.i64 %ci %one
+    br @loop(%ni, %nacc)
+  block @exit(%res:i64)
+    ret.i64 %res
+end
+
+fn @collatz_steps(%n:i64) -> i64 eff[pure]
+  pre ge.i64 %n 1
+  post ge.i64 %ret 0
+  block @entry
+    %z:i64 = const.i64 0
+    br @loop(%n, %z)
+  block @loop(%x:i64, %steps:i64)
+    %one:i64 = const.i64 1
+    %done:bool = le.i64 %x %one
+    cbr %done @exit(%steps) @step(%x, %steps)
+  block @step(%cx:i64, %cs:i64)
+    %one2:i64 = const.i64 1
+    %lowbit:i64 = and.i64 %cx %one2
+    %z2:i64 = const.i64 0
+    %is_even:bool = eq.i64 %lowbit %z2
+    %half:i64 = shr.i64 %cx %one2
+    %three:i64 = const.i64 3
+    %mul3:i64 = mul.i64 %cx %three
+    %odd_next:i64 = add.i64 %mul3 %one2
+    %nx:i64 = select.i64 %is_even %half %odd_next
+    %ns:i64 = add.i64 %cs %one2
+    br @loop(%nx, %ns)
+  block @exit(%ans:i64)
+    ret.i64 %ans
+end
+
+fn @gcd(%a:i64, %b:i64) -> i64 eff[pure]
+  pre ge.i64 %a 0
+  pre ge.i64 %b 0
+  post ge.i64 %ret 0
+  block @entry
+    br @loop(%a, %b)
+  block @loop(%x:i64, %y:i64)
+    %z:i64 = const.i64 0
+    %done:bool = eq.i64 %y %z
+    cbr %done @exit(%x) @step(%x, %y)
+  block @step(%cx:i64, %cy:i64)
+    %r:i64 = rem.i64 %cx %cy
+    br @loop(%cy, %r)
+  block @exit(%ans:i64)
+    ret.i64 %ans
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %lim:i64 = const.i64 100
+    %pc:i64 = call @count_primes(%lim)
+    %c27_in:i64 = const.i64 27
+    %c27:i64 = call @collatz_steps(%c27_in)
+    %ga:i64 = const.i64 1071
+    %gb:i64 = const.i64 462
+    %g:i64 = call @gcd(%ga, %gb)
+    %x1:i64 = xor.i64 %pc %c27
+    %chk:i64 = xor.i64 %x1 %g
+
+    io.write_str @title
+    io.write_str @p_lbl
+    io.write_i64 %pc
+    io.write_nl
+    io.write_str @c_lbl
+    io.write_i64 %c27
+    io.write_nl
+    io.write_str @g_lbl
+    io.write_i64 %g
+    io.write_nl
+    io.write_str @x_lbl
+    io.write_i64 %chk
+    io.write_nl
+
+    %ok:i64 = const.i64 0
+    ret.i64 %ok
+end
+
+test prime_2 call @is_prime(2) == true
+test prime_97 call @is_prime(97) == true
+test prime_99 call @is_prime(99) == false
+test primes_100 call @count_primes(100) == 25
+test collatz_27 call @collatz_steps(27) == 111
+test gcd_euclid call @gcd(1071, 462) == 21

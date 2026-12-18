@@ -1,0 +1,89 @@
+module std_security
+
+import "std/objc.linc" as objc
+
+# Reusable macOS OS Keychain (`Security.framework`) bindings for zero-dependency linc apps.
+# Uses real framework `extern static` CFStringRef / CFBooleanRef globals + `SecItemCopyMatching -> i32`.
+
+const @sec_cls_mdict:str = "NSMutableDictionary"
+const @sec_sel_dict:str = "dictionary"
+const @sec_sel_set_obj:str = "setObject:forKey:"
+const @sec_sel_bytes:str = "bytes"
+const @sec_sel_length:str = "length"
+
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecClass:i64 as "_kSecClass"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecClassGenericPassword:i64 as "_kSecClassGenericPassword"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecAttrService:i64 as "_kSecAttrService"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecAttrAccount:i64 as "_kSecAttrAccount"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecReturnData:i64 as "_kSecReturnData"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecMatchLimit:i64 as "_kSecMatchLimit"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" static @kSecMatchLimitOne:i64 as "_kSecMatchLimitOne"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" static @kCFBooleanTrue:i64 as "_kCFBooleanTrue"
+
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" fn @SecItemCopyMatching(%query:i64, %result_out:i64) -> i32 as "_SecItemCopyMatching"
+pub extern "/System/Library/Frameworks/Security.framework/Versions/A/Security" fn @SecCopyErrorMessageString(%status:i32, %reserved:i64) -> i64 as "_SecCopyErrorMessageString"
+
+# Queries macOS Keychain for a generic password item (service, account).
+# Writes retained NSData* into *out_nsdata_ptr on OSStatus == 0 (errSecSuccess).
+# Returns signed 32-bit OSStatus (e.g. 0 = errSecSuccess, -25300 = errSecItemNotFound).
+pub fn @keychain_find_generic(%service_cstr:i64, %account_cstr:i64, %out_nsdata_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %out_nsdata_ptr %z %z
+
+    %p_cls:i64 = extern.addr @kSecClass
+    %cf_cls:i64 = mem.load.i64 %p_cls %z
+    %p_genp:i64 = extern.addr @kSecClassGenericPassword
+    %cf_genp:i64 = mem.load.i64 %p_genp %z
+
+    %p_svce:i64 = extern.addr @kSecAttrService
+    %cf_svce:i64 = mem.load.i64 %p_svce %z
+    %ns_v_svce:i64 = call @objc::objc_nsstring(%service_cstr)
+
+    %p_acct:i64 = extern.addr @kSecAttrAccount
+    %cf_acct:i64 = mem.load.i64 %p_acct %z
+    %ns_v_acct:i64 = call @objc::objc_nsstring(%account_cstr)
+
+    %p_rd:i64 = extern.addr @kSecReturnData
+    %cf_rd:i64 = mem.load.i64 %p_rd %z
+    %p_true:i64 = extern.addr @kCFBooleanTrue
+    %cf_true:i64 = mem.load.i64 %p_true %z
+
+    %p_ml:i64 = extern.addr @kSecMatchLimit
+    %cf_ml:i64 = mem.load.i64 %p_ml %z
+    %p_ml1:i64 = extern.addr @kSecMatchLimitOne
+    %cf_ml1:i64 = mem.load.i64 %p_ml1 %z
+
+    %c_md_p:i64 = str.ptr @sec_cls_mdict
+    %c_md:i64 = call @objc::objc_getClass(%c_md_p)
+    %s_d_p:i64 = str.ptr @sec_sel_dict
+    %sel_d:i64 = call @objc::sel_registerName(%s_d_p)
+    %dict:i64 = call @objc::objc_msg0(%c_md, %sel_d)
+
+    %s_so_p:i64 = str.ptr @sec_sel_set_obj
+    %sel_so:i64 = call @objc::sel_registerName(%s_so_p)
+    call.void @objc::objc_msg_void2(%dict, %sel_so, %cf_genp, %cf_cls)
+    call.void @objc::objc_msg_void2(%dict, %sel_so, %ns_v_svce, %cf_svce)
+    call.void @objc::objc_msg_void2(%dict, %sel_so, %ns_v_acct, %cf_acct)
+    call.void @objc::objc_msg_void2(%dict, %sel_so, %cf_true, %cf_rd)
+    call.void @objc::objc_msg_void2(%dict, %sel_so, %cf_ml1, %cf_ml)
+
+    %st:i64 = call @SecItemCopyMatching(%dict, %out_nsdata_ptr)
+    ret.i64 %st
+end
+
+pub fn @nsdata_bytes(%data:i64) -> i64 eff[io]
+  block @entry
+    %sp:i64 = str.ptr @sec_sel_bytes
+    %sel:i64 = call @objc::sel_registerName(%sp)
+    %p:i64 = call @objc::objc_msg0(%data, %sel)
+    ret.i64 %p
+end
+
+pub fn @nsdata_length(%data:i64) -> i64 eff[io]
+  block @entry
+    %sp:i64 = str.ptr @sec_sel_length
+    %sel:i64 = call @objc::sel_registerName(%sp)
+    %n:i64 = call @objc::objc_msg0(%data, %sel)
+    ret.i64 %n
+end

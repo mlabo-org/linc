@@ -1,0 +1,238 @@
+module std_result
+
+pub struct @Result
+  ok:bool
+  val:i64
+  err:i64
+end
+
+pub struct @Slice
+  ptr:i64
+  len:i64
+end
+
+pub struct @ByteBuf
+  ptr:i64
+  len:i64
+  cap:i64
+end
+
+pub fn @result_set_ok(%r:i64, %val:i64) -> void eff[io]
+  block @entry
+    %t:bool = const.bool true
+    %z:i64 = const.i64 0
+    field.store @Result.ok %r %t
+    field.store @Result.val %r %val
+    field.store @Result.err %r %z
+    ret.void
+end
+
+pub fn @result_set_err(%r:i64, %err:i64) -> void eff[io]
+  block @entry
+    %f:bool = const.bool false
+    %z:i64 = const.i64 0
+    field.store @Result.ok %r %f
+    field.store @Result.val %r %z
+    field.store @Result.err %r %err
+    ret.void
+end
+
+pub fn @slice_init(%s:i64, %ptr:i64, %len:i64) -> void eff[io]
+  block @entry
+    field.store @Slice.ptr %s %ptr
+    field.store @Slice.len %s %len
+    ret.void
+end
+
+pub fn @slice_eq(%a_ptr:i64, %a_len:i64, %b_ptr:i64, %b_len:i64) -> bool eff[io]
+  block @entry
+    %same_len:bool = eq.i64 %a_len %b_len
+    %z:i64 = const.i64 0
+    cbr %same_len @loop(%z) @ret_false
+  block @loop(%i:i64)
+    %done:bool = ge.i64 %i %a_len
+    cbr %done @ret_true @cmp_byte
+  block @cmp_byte
+    %ca:i64 = mem.load.u8 %a_ptr %i
+    %cb:i64 = mem.load.u8 %b_ptr %i
+    %eqb:bool = eq.i64 %ca %cb
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    cbr %eqb @loop(%ni) @ret_false
+  block @ret_true
+    %t:bool = const.bool true
+    ret.bool %t
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @slice_find_u8(%ptr:i64, %len:i64, %needle:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    br @loop(%z)
+  block @loop(%i:i64)
+    %done:bool = ge.i64 %i %len
+    cbr %done @not_found @check
+  block @check
+    %b:i64 = mem.load.u8 %ptr %i
+    %hit:bool = eq.i64 %b %needle
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    cbr %hit @found @loop(%ni)
+  block @found
+    ret.i64 %i
+  block @not_found
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+pub fn @buf_init(%b:i64, %ptr:i64, %cap:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    field.store @ByteBuf.ptr %b %ptr
+    field.store @ByteBuf.len %b %z
+    field.store @ByteBuf.cap %b %cap
+    ret.void
+end
+
+pub fn @buf_push_u8(%b:i64, %byte:i64) -> bool eff[io]
+  block @entry
+    %len:i64 = field.load @ByteBuf.len %b
+    %cap:i64 = field.load @ByteBuf.cap %b
+    %has_room:bool = lt.i64 %len %cap
+    cbr %has_room @write @full
+  block @write
+    %ptr:i64 = field.load @ByteBuf.ptr %b
+    mem.store.u8 %ptr %len %byte
+    %one:i64 = const.i64 1
+    %nlen:i64 = add.i64 %len %one
+    field.store @ByteBuf.len %b %nlen
+    %t:bool = const.bool true
+    ret.bool %t
+  block @full
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @buf_push_bytes(%b:i64, %src:i64, %n:i64) -> bool eff[io]
+  block @entry
+    %len:i64 = field.load @ByteBuf.len %b
+    %cap:i64 = field.load @ByteBuf.cap %b
+    %rem:i64 = sub.i64 %cap %len
+    %ok:bool = le.i64 %n %rem
+    %z:i64 = const.i64 0
+    %nonneg:bool = ge.i64 %n %z
+    %can:bool = and.bool %ok %nonneg
+    cbr %can @start_copy @fail
+  block @start_copy
+    %ptr:i64 = field.load @ByteBuf.ptr %b
+    br @loop(%z)
+  block @loop(%i:i64)
+    %done:bool = ge.i64 %i %n
+    cbr %done @finish @step
+  block @step
+    %ch:i64 = mem.load.u8 %src %i
+    %dst_off:i64 = add.i64 %len %i
+    mem.store.u8 %ptr %dst_off %ch
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    br @loop(%ni)
+  block @finish
+    %nlen:i64 = add.i64 %len %n
+    field.store @ByteBuf.len %b %nlen
+    %t:bool = const.bool true
+    ret.bool %t
+  block @fail
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @buf_push_i64(%b:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_zero:bool = eq.i64 %val %z
+    cbr %is_zero @emit_zero @check_neg
+  block @emit_zero
+    %c48:i64 = const.i64 48
+    %ok0:bool = call @buf_push_u8(%b, %c48)
+    ret.bool %ok0
+  block @check_neg
+    %is_neg:bool = lt.i64 %val %z
+    cbr %is_neg @emit_minus @setup_digits(%val)
+  block @emit_minus
+    %c45:i64 = const.i64 45
+    %okm:bool = call @buf_push_u8(%b, %c45)
+    cbr %okm @check_min @fail
+  block @check_min
+    %imin:i64 = const.i64 -9223372036854775808
+    %is_min:bool = eq.i64 %val %imin
+    cbr %is_min @emit_min_tail @negate_normal
+  block @negate_normal
+    %pos:i64 = neg.i64 %val
+    br @setup_digits(%pos)
+  block @emit_min_tail
+    %ten_m:i64 = const.i64 10
+    %q_min:i64 = const.i64 922337203685477580
+    %ok_hi:bool = call @buf_push_i64(%b, %q_min)
+    cbr %ok_hi @emit_eight @fail
+  block @emit_eight
+    %c56:i64 = const.i64 56
+    %ok8:bool = call @buf_push_u8(%b, %c56)
+    ret.bool %ok8
+  block @setup_digits(%cur_val:i64)
+    %start_len:i64 = field.load @ByteBuf.len %b
+    br @digit_loop(%cur_val)
+  block @digit_loop(%cur:i64)
+    %done:bool = eq.i64 %cur %z
+    cbr %done @reverse_setup @digit_step
+  block @digit_step
+    %ten:i64 = const.i64 10
+    %q:i64 = div.i64 %cur %ten
+    %r:i64 = rem.i64 %cur %ten
+    %c48b:i64 = const.i64 48
+    %ch:i64 = add.i64 %r %c48b
+    %okd:bool = call @buf_push_u8(%b, %ch)
+    cbr %okd @digit_loop(%q) @fail
+  block @reverse_setup
+    %end_len:i64 = field.load @ByteBuf.len %b
+    %one:i64 = const.i64 1
+    %hi0:i64 = sub.i64 %end_len %one
+    %ptr:i64 = field.load @ByteBuf.ptr %b
+    br @rev_loop(%start_len, %hi0)
+  block @rev_loop(%lo:i64, %hi:i64)
+    %cont:bool = lt.i64 %lo %hi
+    cbr %cont @rev_swap @ok_done
+  block @rev_swap
+    %a:i64 = mem.load.u8 %ptr %lo
+    %c:i64 = mem.load.u8 %ptr %hi
+    mem.store.u8 %ptr %lo %c
+    mem.store.u8 %ptr %hi %a
+    %one2:i64 = const.i64 1
+    %nlo:i64 = add.i64 %lo %one2
+    %nhi:i64 = sub.i64 %hi %one2
+    br @rev_loop(%nlo, %nhi)
+  block @ok_done
+    %t:bool = const.bool true
+    ret.bool %t
+  block @fail
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @buf_terminate_nul(%b:i64) -> bool eff[io]
+  block @entry
+    %len:i64 = field.load @ByteBuf.len %b
+    %cap:i64 = field.load @ByteBuf.cap %b
+    %has_room:bool = lt.i64 %len %cap
+    cbr %has_room @write @fail
+  block @write
+    %ptr:i64 = field.load @ByteBuf.ptr %b
+    %z:i64 = const.i64 0
+    mem.store.u8 %ptr %len %z
+    %t:bool = const.bool true
+    ret.bool %t
+  block @fail
+    %f:bool = const.bool false
+    ret.bool %f
+end

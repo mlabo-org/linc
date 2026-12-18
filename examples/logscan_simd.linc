@@ -1,0 +1,215 @@
+module logscan_simd
+
+const @usage:str = "usage: logscan_simd <file_path>\n"
+const @err_open:str = "error: cannot open file\n"
+const @j1:str = "{\"bytes\":"
+const @j2:str = ",\"lines\":"
+const @j3:str = ",\"errors\":"
+const @j4:str = "}\n"
+
+# Zero-copy mmap + 64-byte unrolled (4x16B) Apple Silicon NEON 128-bit SIMD log scanner:
+# Counts exact file bytes, newline ('\n') count, and "ERROR" occurrences, emitting JSON.
+# 100% branchless in the 64-byte inner loop using generic v128.* ops (v128.load, v128.cmpeq.u8,
+# v128.ext, v128.and, v128.sub.u8, v128.sum.u8), with batched u8 accumulation (63x64 = 4032 B).
+fn @main() -> i64 eff[io]
+  block @entry
+    %ac:i64 = os.argc
+    %two:i64 = const.i64 2
+    %has_arg:bool = ge.i64 %ac %two
+    cbr %has_arg @open_file @bad_usage
+  block @bad_usage
+    io.write_str @usage
+    %ec2:i64 = const.i64 2
+    ret.i64 %ec2
+  block @open_file
+    %i1:i64 = const.i64 1
+    %path:i64 = os.argv %i1
+    %fd:i64 = os.open_ro %path
+    %z0:i64 = const.i64 0
+    %open_ok:bool = ge.i64 %fd %z0
+    cbr %open_ok @check_size @open_fail
+  block @open_fail
+    io.write_str @err_open
+    %ec1:i64 = const.i64 1
+    ret.i64 %ec1
+  block @check_size
+    %sz:i64 = os.file_size %fd
+    %is_empty:bool = le.i64 %sz %z0
+    cbr %is_empty @empty_file @do_mmap
+  block @empty_file
+    os.close %fd
+    br @emit_json(%z0, %z0, %z0)
+  block @do_mmap
+    %mp:i64 = os.mmap_ro %fd %sz
+    os.close %fd
+    %map_ok:bool = gt.i64 %mp %z0
+    cbr %map_ok @init_scan @open_fail
+  block @init_scan
+    %k10:i64 = const.i64 10
+    %k69:i64 = const.i64 69
+    %k82:i64 = const.i64 82
+    %k79:i64 = const.i64 79
+    %k80:i64 = const.i64 80
+    %k64:i64 = const.i64 64
+    %k16:i64 = const.i64 16
+    %k32:i64 = const.i64 32
+    %k48:i64 = const.i64 48
+    %k3968:i64 = const.i64 3968
+    %k1:i64 = const.i64 1
+    %k2:i64 = const.i64 2
+    %k3:i64 = const.i64 3
+    %k4:i64 = const.i64 4
+    %lim5:i64 = sub.i64 %sz %k4
+    %can_simd:bool = ge.i64 %sz %k80
+    cbr %can_simd @simd_setup @tail_loop(%z0, %z0, %z0)
+  block @simd_setup
+    %v_nl:v128 = v128.splat.u8 %k10
+    %v_E:v128 = v128.splat.u8 %k69
+    %v_R:v128 = v128.splat.u8 %k82
+    %v_O:v128 = v128.splat.u8 %k79
+    %end_off:i64 = sub.i64 %sz %k80
+    %end64:i64 = add.i64 %mp %end_off
+    %init_c0:v128 = v128.load %mp %z0
+    %init_r0:v128 = v128.cmpeq.u8 %init_c0 %v_R
+    %init_o0:v128 = v128.cmpeq.u8 %init_c0 %v_O
+    br @batch_hdr(%mp, %z0, %z0, %init_c0, %init_r0, %init_o0)
+  block @batch_hdr(%bcur:i64, %blines:i64, %berrs:i64, %bc0:v128, %br0:v128, %bo0:v128)
+    %has_batch:bool = le.i64 %bcur %end64
+    cbr %has_batch @batch_start @simd_done(%bcur, %blines, %berrs)
+  block @batch_start
+    %blim_cand:i64 = add.i64 %bcur %k3968
+    %use_cand:bool = lt.i64 %blim_cand %end64
+    %bend:i64 = select.i64 %use_cand %blim_cand %end64
+    %zacc_nl:v128 = v128.zero
+    %zacc_err:v128 = v128.zero
+    br @simd_loop(%bcur, %bc0, %br0, %bo0, %zacc_nl, %zacc_err)
+  block @simd_loop(%p:i64, %c0:v128, %r0:v128, %o0:v128, %acc_nl:v128, %acc_err:v128)
+    %go:bool = le.i64 %p %bend
+    cbr %go @simd_body @batch_flush(%p, %c0, %r0, %o0, %acc_nl, %acc_err)
+  block @simd_body
+    # Chunk 0 (bytes [0..16], lookahead from c1 [16..32])
+    %c1:v128 = v128.load %p %k16
+    %nl0:v128 = v128.cmpeq.u8 %c0 %v_nl
+    %e0:v128 = v128.cmpeq.u8 %c0 %v_E
+    %r1:v128 = v128.cmpeq.u8 %c1 %v_R
+    %o1:v128 = v128.cmpeq.u8 %c1 %v_O
+    %a0_r1:v128 = v128.ext %r0 %r1 1
+    %a0_r2:v128 = v128.ext %r0 %r1 2
+    %a0_o3:v128 = v128.ext %o0 %o1 3
+    %a0_r4:v128 = v128.ext %r0 %r1 4
+    %m0_a:v128 = v128.and %e0 %a0_r1
+    %m0_b:v128 = v128.and %a0_r2 %a0_o3
+    %m0_c:v128 = v128.and %m0_a %m0_b
+    %m0:v128 = v128.and %m0_c %a0_r4
+    %acc_nl1:v128 = v128.sub.u8 %acc_nl %nl0
+    %acc_err1:v128 = v128.sub.u8 %acc_err %m0
+
+    # Chunk 1 (bytes [16..32], lookahead from c2 [32..48])
+    %c2:v128 = v128.load %p %k32
+    %nl1:v128 = v128.cmpeq.u8 %c1 %v_nl
+    %e1:v128 = v128.cmpeq.u8 %c1 %v_E
+    %r2:v128 = v128.cmpeq.u8 %c2 %v_R
+    %o2:v128 = v128.cmpeq.u8 %c2 %v_O
+    %a1_r1:v128 = v128.ext %r1 %r2 1
+    %a1_r2:v128 = v128.ext %r1 %r2 2
+    %a1_o3:v128 = v128.ext %o1 %o2 3
+    %a1_r4:v128 = v128.ext %r1 %r2 4
+    %m1_a:v128 = v128.and %e1 %a1_r1
+    %m1_b:v128 = v128.and %a1_r2 %a1_o3
+    %m1_c:v128 = v128.and %m1_a %m1_b
+    %m1:v128 = v128.and %m1_c %a1_r4
+    %acc_nl2:v128 = v128.sub.u8 %acc_nl1 %nl1
+    %acc_err2:v128 = v128.sub.u8 %acc_err1 %m1
+
+    # Chunk 2 (bytes [32..48], lookahead from c3 [48..64])
+    %c3:v128 = v128.load %p %k48
+    %nl2:v128 = v128.cmpeq.u8 %c2 %v_nl
+    %e2:v128 = v128.cmpeq.u8 %c2 %v_E
+    %r3:v128 = v128.cmpeq.u8 %c3 %v_R
+    %o3:v128 = v128.cmpeq.u8 %c3 %v_O
+    %a2_r1:v128 = v128.ext %r2 %r3 1
+    %a2_r2:v128 = v128.ext %r2 %r3 2
+    %a2_o3:v128 = v128.ext %o2 %o3 3
+    %a2_r4:v128 = v128.ext %r2 %r3 4
+    %m2_a:v128 = v128.and %e2 %a2_r1
+    %m2_b:v128 = v128.and %a2_r2 %a2_o3
+    %m2_c:v128 = v128.and %m2_a %m2_b
+    %m2:v128 = v128.and %m2_c %a2_r4
+    %acc_nl3:v128 = v128.sub.u8 %acc_nl2 %nl2
+    %acc_err3:v128 = v128.sub.u8 %acc_err2 %m2
+
+    # Chunk 3 (bytes [48..64], lookahead from c4 [64..80], carried to next iter!)
+    %c4:v128 = v128.load %p %k64
+    %nl3:v128 = v128.cmpeq.u8 %c3 %v_nl
+    %e3:v128 = v128.cmpeq.u8 %c3 %v_E
+    %r4:v128 = v128.cmpeq.u8 %c4 %v_R
+    %o4:v128 = v128.cmpeq.u8 %c4 %v_O
+    %a3_r1:v128 = v128.ext %r3 %r4 1
+    %a3_r2:v128 = v128.ext %r3 %r4 2
+    %a3_o3:v128 = v128.ext %o3 %o4 3
+    %a3_r4:v128 = v128.ext %r3 %r4 4
+    %m3_a:v128 = v128.and %e3 %a3_r1
+    %m3_b:v128 = v128.and %a3_r2 %a3_o3
+    %m3_c:v128 = v128.and %m3_a %m3_b
+    %m3:v128 = v128.and %m3_c %a3_r4
+    %acc_nl4:v128 = v128.sub.u8 %acc_nl3 %nl3
+    %acc_err4:v128 = v128.sub.u8 %acc_err3 %m3
+
+    %np:i64 = add.i64 %p %k64
+    br @simd_loop(%np, %c4, %r4, %o4, %acc_nl4, %acc_err4)
+  block @batch_flush(%fp:i64, %fc0:v128, %fr0:v128, %fo0:v128, %facc_nl:v128, %facc_err:v128)
+    %dnl:i64 = v128.sum.u8 %facc_nl
+    %derr:i64 = v128.sum.u8 %facc_err
+    %nblines:i64 = add.i64 %blines %dnl
+    %nberrs:i64 = add.i64 %berrs %derr
+    br @batch_hdr(%fp, %nblines, %nberrs, %fc0, %fr0, %fo0)
+  block @simd_done(%dp:i64, %dlines:i64, %derrs:i64)
+    %tpos0:i64 = sub.i64 %dp %mp
+    br @tail_loop(%tpos0, %dlines, %derrs)
+  block @tail_loop(%tpos:i64, %tlines:i64, %terrs:i64)
+    %tdone:bool = ge.i64 %tpos %sz
+    cbr %tdone @scan_done(%tlines, %terrs) @tail_body
+  block @tail_body
+    %tb:i64 = mem.load.u8 %mp %tpos
+    %is_nl:bool = eq.i64 %tb %k10
+    %inc_nl:i64 = select.i64 %is_nl %k1 %z0
+    %ntlines:i64 = add.i64 %tlines %inc_nl
+    %is_E:bool = eq.i64 %tb %k69
+    %can_err:bool = lt.i64 %tpos %lim5
+    %chk_err:bool = and.bool %is_E %can_err
+    cbr %chk_err @tail_chk_err(%ntlines) @tail_next(%ntlines, %terrs)
+  block @tail_chk_err(%clines:i64)
+    %p1:i64 = add.i64 %tpos %k1
+    %b1:i64 = mem.load.u8 %mp %p1
+    %ok1:bool = eq.i64 %b1 %k82
+    %p2:i64 = add.i64 %tpos %k2
+    %b2:i64 = mem.load.u8 %mp %p2
+    %ok2:bool = eq.i64 %b2 %k82
+    %p3:i64 = add.i64 %tpos %k3
+    %b3:i64 = mem.load.u8 %mp %p3
+    %ok3:bool = eq.i64 %b3 %k79
+    %p4:i64 = add.i64 %tpos %k4
+    %b4:i64 = mem.load.u8 %mp %p4
+    %ok4:bool = eq.i64 %b4 %k82
+    %o12:bool = and.bool %ok1 %ok2
+    %o34:bool = and.bool %ok3 %ok4
+    %all_ok:bool = and.bool %o12 %o34
+    %inc_err:i64 = select.i64 %all_ok %k1 %z0
+    %nterrs:i64 = add.i64 %terrs %inc_err
+    br @tail_next(%clines, %nterrs)
+  block @tail_next(%flines:i64, %ferrs:i64)
+    %ntpos:i64 = add.i64 %tpos %k1
+    br @tail_loop(%ntpos, %flines, %ferrs)
+  block @scan_done(%tot_lines:i64, %tot_errs:i64)
+    mem.free %mp %sz
+    br @emit_json(%sz, %tot_lines, %tot_errs)
+  block @emit_json(%eb:i64, %el:i64, %ee:i64)
+    io.write_str @j1
+    io.write_i64 %eb
+    io.write_str @j2
+    io.write_i64 %el
+    io.write_str @j3
+    io.write_i64 %ee
+    io.write_str @j4
+    ret.i64 %z0
+end

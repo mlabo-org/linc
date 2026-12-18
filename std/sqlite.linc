@@ -1,0 +1,17 @@
+module std_sqlite
+
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_libversion() -> i64 as "_sqlite3_libversion"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_open(%filename:i64, %pp_db:i64) -> i32 as "_sqlite3_open"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_close(%db:i64) -> i32 as "_sqlite3_close"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_exec(%db:i64, %sql:i64, %cb:i64, %arg:i64, %errmsg:i64) -> i32 as "_sqlite3_exec"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_prepare_v2(%db:i64, %sql:i64, %nbyte:i64, %pp_stmt:i64, %pz_tail:i64) -> i32 as "_sqlite3_prepare_v2"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_bind_int64(%stmt:i64, %idx:i64, %val:i64) -> i32 as "_sqlite3_bind_int64"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_bind_text(%stmt:i64, %idx:i64, %text:i64, %nbytes:i64, %destructor:i64) -> i32 as "_sqlite3_bind_text"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_step(%stmt:i64) -> i32 as "_sqlite3_step"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_reset(%stmt:i64) -> i32 as "_sqlite3_reset"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_clear_bindings(%stmt:i64) -> i32 as "_sqlite3_clear_bindings"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_column_int64(%stmt:i64, %col:i64) -> i64 as "_sqlite3_column_int64"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_column_text(%stmt:i64, %col:i64) -> i64 as "_sqlite3_column_text"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_column_bytes(%stmt:i64, %col:i64) -> i32 as "_sqlite3_column_bytes"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_finalize(%stmt:i64) -> i32 as "_sqlite3_finalize"
+pub extern "/usr/lib/libsqlite3.dylib" fn @sqlite3_errmsg(%db:i64) -> i64 as "_sqlite3_errmsg"

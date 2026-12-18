@@ -1,0 +1,184 @@
+module macos_ui
+
+# Reusable macOS AppKit / CoreGraphics / Foundation / libobjc / high-res clock bindings
+# for zero-dependency pure-linc native GUI apps.
+
+pub const @ui_cls_nsobject:str = "NSObject"
+pub const @ui_cls_nsapp:str = "NSApplication"
+pub const @ui_cls_nswindow:str = "NSWindow"
+const @ui_cls_nsstring:str = "NSString"
+pub const @ui_cls_nsimage:str = "NSImage"
+pub const @ui_cls_nsimageview:str = "NSImageView"
+const @ui_cls_nsbutton:str = "NSButton"
+pub const @ui_cls_nstimer:str = "NSTimer"
+pub const @ui_cls_nsview:str = "NSView"
+
+pub const @ui_sel_shared_app:str = "sharedApplication"
+pub const @ui_sel_set_policy:str = "setActivationPolicy:"
+pub const @ui_sel_alloc:str = "alloc"
+pub const @ui_sel_init:str = "init"
+pub const @ui_sel_release:str = "release"
+pub const @ui_sel_init_win:str = "initWithContentRect:styleMask:backing:defer:"
+const @ui_sel_set_title:str = "setTitle:"
+pub const @ui_sel_set_delegate:str = "setDelegate:"
+const @ui_sel_str_utf8:str = "stringWithUTF8String:"
+pub const @ui_sel_init_cgimg:str = "initWithCGImage:size:"
+pub const @ui_sel_init_frame:str = "initWithFrame:"
+const @ui_sel_set_frame:str = "setFrame:"
+pub const @ui_sel_set_image:str = "setImage:"
+pub const @ui_sel_set_content:str = "setContentView:"
+pub const @ui_sel_add_subview:str = "addSubview:"
+const @ui_sel_btn_title:str = "buttonWithTitle:target:action:"
+pub const @ui_sel_perform_click:str = "performClick:"
+pub const @ui_sel_sched_timer:str = "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"
+pub const @ui_sel_invalidate:str = "invalidate"
+pub const @ui_sel_center:str = "center"
+pub const @ui_sel_order_front:str = "makeKeyAndOrderFront:"
+pub const @ui_sel_activate:str = "activateIgnoringOtherApps:"
+pub const @ui_sel_run:str = "run"
+pub const @ui_sel_terminate:str = "terminate:"
+
+extern "/usr/lib/libSystem.B.dylib" fn @clock_gettime_nsec_np(%clock_id:i64) -> i64
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_strcmp(%a:i64, %b:i64) -> i64 as "_strcmp"
+
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_getClass(%name:i64) -> i64
+pub extern "/usr/lib/libobjc.A.dylib" fn @sel_registerName(%name:i64) -> i64
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_allocateClassPair(%super:i64, %name:i64, %extra:i64) -> i64
+pub extern "/usr/lib/libobjc.A.dylib" fn @class_addMethod(%cls:i64, %sel:i64, %imp:i64, %types:i64) -> bool
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_registerClassPair(%cls:i64) -> void
+
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_id(%obj:i64, %sel:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_void(%obj:i64, %sel:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_void_id(%obj:i64, %sel:i64, %a:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_void_bool(%obj:i64, %sel:i64, %b:bool) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_id_ptr(%obj:i64, %sel:i64, %a:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_bool_i64(%obj:i64, %sel:i64, %v:i64) -> bool as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_init_win(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64, %style:i64, %backing:i64, %defer:bool) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_init_cgimg(%obj:i64, %sel:i64, %cg:i64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_init_frame(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_set_frame(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_btn_create(%cls:i64, %sel:i64, %title:i64, %target:i64, %action:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @msg_sched_timer(%cls:i64, %sel:i64, %ti:f64, %target:i64, %action:i64, %user:i64, %rep:bool) -> i64 as "_objc_msgSend"
+
+pub extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" fn @NSApplicationLoad() -> bool
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceCreateDeviceRGB() -> i64
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceRelease(%cs:i64) -> void
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGBitmapContextCreate(%data:i64, %w:i64, %h:i64, %bpc:i64, %bpr:i64, %cs:i64, %info:i64) -> i64
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGBitmapContextCreateImage(%ctx:i64) -> i64
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGContextRelease(%ctx:i64) -> void
+pub extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageRelease(%img:i64) -> void
+
+# High-resolution monotonic uptime clock in nanoseconds (CLOCK_UPTIME_RAW = 8).
+pub fn @ui_now_ns() -> i64 eff[io]
+  block @entry
+    %c8:i64 = const.i64 8
+    %ns:i64 = call @clock_gettime_nsec_np(%c8)
+    ret.i64 %ns
+end
+
+fn @ui_ns_str(%cstr:i64) -> i64 eff[io]
+  block @entry
+    %cls_p:i64 = str.ptr @ui_cls_nsstring
+    %cls:i64 = call @objc_getClass(%cls_p)
+    %sel_p:i64 = str.ptr @ui_sel_str_utf8
+    %sel:i64 = call @sel_registerName(%sel_p)
+    %ns:i64 = call @msg_id_ptr(%cls, %sel, %cstr)
+    ret.i64 %ns
+end
+
+pub fn @ui_create_button(%title_cstr:i64, %target:i64, %action_sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 eff[io]
+  block @entry
+    %ns_title:i64 = call @ui_ns_str(%title_cstr)
+    %cls_p:i64 = str.ptr @ui_cls_nsbutton
+    %cls:i64 = call @objc_getClass(%cls_p)
+    %sel_p:i64 = str.ptr @ui_sel_btn_title
+    %sel:i64 = call @sel_registerName(%sel_p)
+    %btn:i64 = call @msg_btn_create(%cls, %sel, %ns_title, %target, %action_sel)
+    %sf_p:i64 = str.ptr @ui_sel_set_frame
+    %sf:i64 = call @sel_registerName(%sf_p)
+    call.void @msg_set_frame(%btn, %sf, %x, %y, %w, %h)
+    ret.i64 %btn
+end
+
+pub fn @ui_set_title(%obj:i64, %title_cstr:i64) -> void eff[io]
+  block @entry
+    %ns_title:i64 = call @ui_ns_str(%title_cstr)
+    %sel_p:i64 = str.ptr @ui_sel_set_title
+    %sel:i64 = call @sel_registerName(%sel_p)
+    call.void @msg_void_id(%obj, %sel, %ns_title)
+    ret.void
+end
+
+# Zero-allocation C-string buffer copy helper: appends `src_cstr` into `dst + pos`, returns new pos.
+pub fn @buf_append_cstr(%dst:i64, %pos:i64, %src:i64) -> i64 eff[io]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    br @loop(%c0, %pos)
+
+  block @loop(%i:i64, %p:i64)
+    %ch:i64 = mem.load.u8 %src %i
+    %nz:bool = ne.i64 %ch %c0
+    cbr %nz @copy @done
+
+  block @copy
+    mem.store.u8 %dst %p %ch
+    %ni:i64 = add.i64 %i %c1
+    %np:i64 = add.i64 %p %c1
+    br @loop(%ni, %np)
+
+  block @done
+    ret.i64 %p
+end
+
+# Zero-allocation decimal non-negative integer formatter into `dst + pos`, returns new pos.
+pub fn @buf_append_u64(%dst:i64, %pos:i64, %val:i64) -> i64 eff[io]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c10:i64 = const.i64 10
+    %c48:i64 = const.i64 48
+    %is_zero:bool = eq.i64 %val %c0
+    cbr %is_zero @emit_zero @digits
+
+  block @emit_zero
+    mem.store.u8 %dst %pos %c48
+    %p1:i64 = add.i64 %pos %c1
+    ret.i64 %p1
+
+  block @digits
+    # Write digits in reverse starting at `pos`, then reverse in-place.
+    br @dloop(%val, %pos)
+
+  block @dloop(%v:i64, %p:i64)
+    %gt0:bool = gt.i64 %v %c0
+    cbr %gt0 @dstep @rev_init
+
+  block @dstep
+    %q:i64 = div.i64 %v %c10
+    %r:i64 = rem.i64 %v %c10
+    %ch:i64 = add.i64 %r %c48
+    mem.store.u8 %dst %p %ch
+    %np:i64 = add.i64 %p %c1
+    br @dloop(%q, %np)
+
+  block @rev_init
+    %end_idx:i64 = sub.i64 %p %c1
+    br @rloop(%pos, %end_idx)
+
+  block @rloop(%lo:i64, %hi:i64)
+    %more:bool = lt.i64 %lo %hi
+    cbr %more @rswap @rdone
+
+  block @rswap
+    %a:i64 = mem.load.u8 %dst %lo
+    %b:i64 = mem.load.u8 %dst %hi
+    mem.store.u8 %dst %lo %b
+    mem.store.u8 %dst %hi %a
+    %nlo:i64 = add.i64 %lo %c1
+    %nhi:i64 = sub.i64 %hi %c1
+    br @rloop(%nlo, %nhi)
+
+  block @rdone
+    ret.i64 %p
+end

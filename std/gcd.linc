@@ -1,0 +1,40 @@
+module std_gcd
+
+pub extern "/usr/lib/libSystem.B.dylib" static @dispatch_main_q:i64 as "__dispatch_main_q"
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_get_global_queue(%identifier:i64, %flags:u64) -> i64 as "_dispatch_get_global_queue"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_async_f(%q:i64, %ctx:i64, %work:i64) -> void as "_dispatch_async_f"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_sync_f(%q:i64, %ctx:i64, %work:i64) -> void as "_dispatch_sync_f"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_after_f(%when:u64, %q:i64, %ctx:i64, %work:i64) -> void as "_dispatch_after_f"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_async(%q:i64, %block:i64) -> void as "_dispatch_async"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_sync(%q:i64, %block:i64) -> void as "_dispatch_sync"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_time(%when:u64, %delta:i64) -> u64 as "_dispatch_time"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_semaphore_create(%value:i64) -> i64 as "_dispatch_semaphore_create"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_semaphore_signal(%dsema:i64) -> i64 as "_dispatch_semaphore_signal"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dispatch_semaphore_wait(%dsema:i64, %timeout:u64) -> i64 as "_dispatch_semaphore_wait"
+extern "/usr/lib/libSystem.B.dylib" fn @dispatch_release(%obj:i64) -> void as "_dispatch_release"
+
+pub fn @gcd_main_queue() -> i64 eff[io]
+  block @entry
+    %q:i64 = extern.addr @dispatch_main_q
+    ret.i64 %q
+end
+
+pub fn @gcd_wait_forever(%dsema:i64) -> i64 eff[io]
+  block @entry
+    %forever:i64 = const.i64 -1
+    %rc:i64 = call @dispatch_semaphore_wait(%dsema, %forever)
+    ret.i64 %rc
+end
+
+pub fn @gcd_release(%obj:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %obj %z
+    cbr %is_null @done @rel
+  block @rel
+    call.void @dispatch_release(%obj)
+    ret.void
+  block @done
+    ret.void
+end

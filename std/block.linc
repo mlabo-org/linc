@@ -1,0 +1,103 @@
+module std_block
+
+pub struct @BlockDescriptor
+  reserved:i64
+  size:i64
+end
+
+pub struct @Block0
+  isa:i64
+  flags:i32
+  reserved:i32
+  invoke:i64
+  descriptor:i64
+end
+
+pub struct @Block1
+  isa:i64
+  flags:i32
+  reserved:i32
+  invoke:i64
+  descriptor:i64
+  ctx:i64
+end
+
+static @g_block0_desc:bytes[16]
+static @g_block1_desc:bytes[16]
+
+pub extern "/usr/lib/libSystem.B.dylib" static @NSConcreteGlobalBlock:i64 as "__NSConcreteGlobalBlock"
+pub extern "/usr/lib/libSystem.B.dylib" static @NSConcreteStackBlock:i64 as "__NSConcreteStackBlock"
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @block_copy(%b:i64) -> i64 as "__Block_copy"
+pub extern "/usr/lib/libSystem.B.dylib" fn @block_release(%b:i64) -> void as "__Block_release"
+
+fn @block_desc0_ptr() -> i64 eff[io]
+  block @entry
+    %d:i64 = static.ptr @g_block0_desc
+    %z:i64 = const.i64 0
+    %sz:i64 = struct.size @Block0
+    %rp:i64 = field.ptr @BlockDescriptor.reserved %d
+    %sp:i64 = field.ptr @BlockDescriptor.size %d
+    atomic.store.i64 %rp %z
+    atomic.store.i64 %sp %sz
+    ret.i64 %d
+end
+
+fn @block_desc1_ptr() -> i64 eff[io]
+  block @entry
+    %d:i64 = static.ptr @g_block1_desc
+    %z:i64 = const.i64 0
+    %sz:i64 = struct.size @Block1
+    %rp:i64 = field.ptr @BlockDescriptor.reserved %d
+    %sp:i64 = field.ptr @BlockDescriptor.size %d
+    atomic.store.i64 %rp %z
+    atomic.store.i64 %sp %sz
+    ret.i64 %d
+end
+
+pub fn @block0_init_global(%b:i64, %invoke:i64) -> void eff[io]
+  block @entry
+    %isa:i64 = extern.addr @NSConcreteGlobalBlock
+    %flags:i64 = const.i64 268435456
+    %z:i64 = const.i64 0
+    %desc:i64 = call @block_desc0_ptr()
+    field.store @Block0.isa %b %isa
+    field.store @Block0.flags %b %flags
+    field.store @Block0.reserved %b %z
+    field.store @Block0.invoke %b %invoke
+    field.store @Block0.descriptor %b %desc
+    ret.void
+end
+
+pub fn @block0_init_stack(%b:i64, %invoke:i64) -> void eff[io]
+  block @entry
+    %isa:i64 = extern.addr @NSConcreteStackBlock
+    %z:i64 = const.i64 0
+    %desc:i64 = call @block_desc0_ptr()
+    field.store @Block0.isa %b %isa
+    field.store @Block0.flags %b %z
+    field.store @Block0.reserved %b %z
+    field.store @Block0.invoke %b %invoke
+    field.store @Block0.descriptor %b %desc
+    ret.void
+end
+
+pub fn @block1_init_stack(%b:i64, %invoke:i64, %ctx:i64) -> void eff[io]
+  block @entry
+    %isa:i64 = extern.addr @NSConcreteStackBlock
+    %z:i64 = const.i64 0
+    %desc:i64 = call @block_desc1_ptr()
+    field.store @Block1.isa %b %isa
+    field.store @Block1.flags %b %z
+    field.store @Block1.reserved %b %z
+    field.store @Block1.invoke %b %invoke
+    field.store @Block1.descriptor %b %desc
+    field.store @Block1.ctx %b %ctx
+    ret.void
+end
+
+pub fn @block1_ctx(%b:i64) -> i64 eff[io]
+  block @entry
+    %ctx:i64 = field.load @Block1.ctx %b
+    ret.i64 %ctx
+end

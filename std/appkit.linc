@@ -1,0 +1,745 @@
+module std_appkit
+
+import "std/objc.linc" as objc
+import "std/cg.linc" as cg
+
+# Reusable macOS AppKit / Foundation / QuartzCore GUI bindings for zero-dependency linc apps.
+# All internal ObjC class/selector/type-encoding strings and raw msgSend wrappers stay private.
+
+const @cls_nsobject:str = "NSObject"
+const @cls_nsapp:str = "NSApplication"
+const @cls_nswindow:str = "NSWindow"
+const @cls_nsview:str = "NSView"
+const @cls_nsbutton:str = "NSButton"
+const @cls_nstextfield:str = "NSTextField"
+const @cls_nsbundle:str = "NSBundle"
+const @cls_nsmenu:str = "NSMenu"
+const @cls_nsmenuitem:str = "NSMenuItem"
+const @cls_nspasteboard:str = "NSPasteboard"
+const @cls_nsopenpanel:str = "NSOpenPanel"
+const @cls_nssavepanel:str = "NSSavePanel"
+const @cls_cametallayer:str = "CAMetalLayer"
+
+const @sel_shared_app:str = "sharedApplication"
+const @sel_set_act_policy:str = "setActivationPolicy:"
+const @sel_activate_ign:str = "activateIgnoringOtherApps:"
+const @sel_run:str = "run"
+const @sel_terminate:str = "terminate:"
+const @sel_main_bundle:str = "mainBundle"
+const @sel_resource_path:str = "resourcePath"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_init_content_rect:str = "initWithContentRect:styleMask:backing:defer:"
+const @sel_init_frame:str = "initWithFrame:"
+const @sel_init_title:str = "initWithTitle:"
+const @sel_init_menu_item:str = "initWithTitle:action:keyEquivalent:"
+const @sel_set_title:str = "setTitle:"
+const @sel_set_content_view:str = "setContentView:"
+const @sel_content_view:str = "contentView"
+const @sel_make_key_front:str = "makeKeyAndOrderFront:"
+const @sel_center:str = "center"
+const @sel_set_delegate:str = "setDelegate:"
+const @sel_backing_scale:str = "backingScaleFactor"
+const @sel_bounds:str = "bounds"
+const @sel_frame:str = "frame"
+const @sel_add_item:str = "addItem:"
+const @sel_set_main_menu:str = "setMainMenu:"
+const @sel_set_submenu:str = "setSubmenu:"
+const @sel_draw_rect:str = "drawRect:"
+const @sel_mouse_down:str = "mouseDown:"
+const @sel_key_down:str = "keyDown:"
+const @sel_set_wants_layer:str = "setWantsLayer:"
+const @sel_set_layer:str = "setLayer:"
+const @sel_layer:str = "layer"
+const @sel_set_device:str = "setDevice:"
+const @sel_set_pixel_format:str = "setPixelFormat:"
+const @sel_set_contents_scale:str = "setContentsScale:"
+const @sel_general_pb:str = "generalPasteboard"
+const @sel_clear_contents:str = "clearContents"
+const @sel_set_str_for_type:str = "setString:forType:"
+const @sel_str_for_type:str = "stringForType:"
+const @sel_open_panel:str = "openPanel"
+const @sel_save_panel:str = "savePanel"
+const @sel_run_modal:str = "runModal"
+const @sel_url:str = "URL"
+const @sel_path:str = "path"
+const @sel_add_subview:str = "addSubview:"
+const @sel_set_bezel_style:str = "setBezelStyle:"
+const @sel_set_target:str = "setTarget:"
+const @sel_set_action:str = "setAction:"
+const @sel_set_str_val:str = "setStringValue:"
+const @sel_str_val:str = "stringValue"
+const @sel_set_editable:str = "setEditable:"
+const @sel_set_bordered:str = "setBordered:"
+const @sel_set_draws_bg:str = "setDrawsBackground:"
+const @sel_set_selectable:str = "setSelectable:"
+const @sel_win_will_close:str = "windowWillClose:"
+const @sel_win_did_resize:str = "windowDidResize:"
+
+const @pb_type_utf8:str = "public.utf8-plain-text"
+
+const @enc_draw_rect:str = "v@:{CGRect={CGPoint=dd}{CGSize=dd}}"
+const @enc_event:str = "v@:@"
+const @str_default_app:str = "App"
+const @str_quit:str = "Quit"
+const @str_key_q:str = "q"
+
+pub extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" static @NSApp:i64 as "_NSApp"
+pub extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" fn @NSApplicationLoad() -> bool as "_NSApplicationLoad"
+
+# Private anchor ensuring QuartzCore.framework is linked whenever `CAMetalLayer` is used.
+extern "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore" fn @ca_current_media_time() -> f64 as "_CACurrentMediaTime"
+
+# Private typed `_objc_msgSend` signatures (Darwin ARM64 HFA / scalar ABI).
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool1(%recv:i64, %sel:i64, %a0:i64) -> bool as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> bool as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_bool1(%recv:i64, %sel:i64, %a0:bool) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_f64_1(%recv:i64, %sel:i64, %a0:f64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_f64_0(%recv:i64, %sel:i64) -> f64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_ret_rect(%recv:i64, %sel:i64) -> val(@cg::CGRect) as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_rect(%recv:i64, %sel:i64, %rect:val(@cg::CGRect)) -> i64 as "_objc_msgSend"
+
+pub fn @app_shared() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nsapp
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %cls %z
+    cbr %is_null @load_fw @get_shared(%cls)
+  block @load_fw
+    %loaded:bool = call @NSApplicationLoad()
+    %cls2:i64 = call @objc::objc_getClass(%cn)
+    br @get_shared(%cls2)
+  block @get_shared(%c:i64)
+    %sn:i64 = str.ptr @sel_shared_app
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %app:i64 = call @objc::objc_msg0(%c, %sel)
+    ret.i64 %app
+end
+
+pub fn @app_set_activation_policy(%app:i64, %policy:i64) -> bool eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_set_act_policy
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ok:bool = call @msg_bool1(%app, %sel, %policy)
+    ret.bool %ok
+end
+
+pub fn @app_activate(%app:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_activate_ign
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %yes:bool = const.bool true
+    call.void @msg_void_bool1(%app, %sel, %yes)
+    ret.void
+end
+
+pub fn @app_run(%app:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_run
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%app, %sel)
+    ret.void
+end
+
+pub fn @app_terminate(%app:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_terminate
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %z:i64 = const.i64 0
+    call.void @objc::objc_msg_void1(%app, %sel, %z)
+    ret.void
+end
+
+pub fn @app_bundle_resource_path_utf8() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_nsbundle
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %c_nil:bool = eq.i64 %cls %z
+    cbr %c_nil @ret_nil @get_bundle
+  block @get_bundle
+    %s_mb:i64 = str.ptr @sel_main_bundle
+    %sel_mb:i64 = call @objc::sel_registerName(%s_mb)
+    %bundle:i64 = call @objc::objc_msg0(%cls, %sel_mb)
+    %b_nil:bool = eq.i64 %bundle %z
+    cbr %b_nil @ret_nil @get_path
+  block @get_path
+    %s_rp:i64 = str.ptr @sel_resource_path
+    %sel_rp:i64 = call @objc::sel_registerName(%s_rp)
+    %ns_path:i64 = call @objc::objc_msg0(%bundle, %sel_rp)
+    %p_nil:bool = eq.i64 %ns_path %z
+    cbr %p_nil @ret_nil @to_utf8
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns_path)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_window_set_title(%win:i64, %title_cstr:i64) -> void eff[io]
+  block @entry
+    %ns:i64 = call @objc::objc_nsstring(%title_cstr)
+    %sn:i64 = str.ptr @sel_set_title
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%win, %sel, %ns)
+    ret.void
+end
+
+pub fn @app_create_window(%x:f64, %y:f64, %w:f64, %h:f64, %style:i64, %title_cstr:i64) -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nswindow
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %s_al:i64 = str.ptr @sel_alloc
+    %sel_al:i64 = call @objc::sel_registerName(%s_al)
+    %raw:i64 = call @objc::objc_msg0(%cls, %sel_al)
+    %s_in:i64 = str.ptr @sel_init_content_rect
+    %sel_in:i64 = call @objc::sel_registerName(%s_in)
+    %backing:i64 = const.i64 2
+    %defer_flag:bool = const.bool false
+    %win:i64 = call @objc::objc_msg_rect_u64_u64_bool(%raw, %sel_in, %x, %y, %w, %h, %style, %backing, %defer_flag)
+    %z:i64 = const.i64 0
+    %has_title:bool = ne.i64 %title_cstr %z
+    cbr %has_title @set_t @done
+  block @set_t
+    call.void @app_window_set_title(%win, %title_cstr)
+    br @done
+  block @done
+    ret.i64 %win
+end
+
+pub fn @app_window_set_content_view(%win:i64, %view:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_set_content_view
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%win, %sel, %view)
+    ret.void
+end
+
+pub fn @app_window_content_view(%win:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_content_view
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %v:i64 = call @objc::objc_msg0(%win, %sel)
+    ret.i64 %v
+end
+
+pub fn @app_window_make_key_front(%win:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_make_key_front
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %z:i64 = const.i64 0
+    call.void @objc::objc_msg_void1(%win, %sel, %z)
+    ret.void
+end
+
+pub fn @app_window_center(%win:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_center
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%win, %sel)
+    ret.void
+end
+
+pub fn @app_window_set_delegate(%win:i64, %del:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_set_delegate
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%win, %sel, %del)
+    ret.void
+end
+
+pub fn @app_window_backing_scale(%win:i64) -> f64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @sel_backing_scale
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %s:f64 = call @msg_f64_0(%win, %sel)
+    ret.f64 %s
+end
+
+pub fn @app_view_bounds(%view:i64) -> val(@cg::CGRect) eff[io]
+  block @entry
+    %r:i64 = stack.alloc.struct @cg::CGRect
+    %sn:i64 = str.ptr @sel_bounds
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.sret @cg::CGRect %r @msg_ret_rect(%view, %sel)
+    ret.struct @cg::CGRect %r
+end
+
+pub fn @app_window_frame(%win:i64) -> val(@cg::CGRect) eff[io]
+  block @entry
+    %r:i64 = stack.alloc.struct @cg::CGRect
+    %sn:i64 = str.ptr @sel_frame
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.sret @cg::CGRect %r @msg_ret_rect(%win, %sel)
+    ret.struct @cg::CGRect %r
+end
+
+pub fn @app_setup_standard_menu(%app:i64, %app_name_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c_m_p:i64 = str.ptr @cls_nsmenu
+    %c_m:i64 = call @objc::objc_getClass(%c_m_p)
+    %c_mi_p:i64 = str.ptr @cls_nsmenuitem
+    %c_mi:i64 = call @objc::objc_getClass(%c_mi_p)
+    %s_al_p:i64 = str.ptr @sel_alloc
+    %sel_al:i64 = call @objc::sel_registerName(%s_al_p)
+    %s_in_p:i64 = str.ptr @sel_init
+    %sel_in:i64 = call @objc::sel_registerName(%s_in_p)
+
+    %mb_raw:i64 = call @objc::objc_msg0(%c_m, %sel_al)
+    %mb:i64 = call @objc::objc_msg0(%mb_raw, %sel_in)
+    %ami_raw:i64 = call @objc::objc_msg0(%c_mi, %sel_al)
+    %ami:i64 = call @objc::objc_msg0(%ami_raw, %sel_in)
+
+    %s_ai_p:i64 = str.ptr @sel_add_item
+    %sel_ai:i64 = call @objc::sel_registerName(%s_ai_p)
+    call.void @objc::objc_msg_void1(%mb, %sel_ai, %ami)
+
+    %s_smm_p:i64 = str.ptr @sel_set_main_menu
+    %sel_smm:i64 = call @objc::sel_registerName(%s_smm_p)
+    call.void @objc::objc_msg_void1(%app, %sel_smm, %mb)
+
+    %def_name:i64 = str.ptr @str_default_app
+    %has_name:bool = ne.i64 %app_name_cstr %z
+    %use_name:i64 = select.i64 %has_name %app_name_cstr %def_name
+    %ns_name:i64 = call @objc::objc_nsstring(%use_name)
+
+    %s_it_p:i64 = str.ptr @sel_init_title
+    %sel_it:i64 = call @objc::sel_registerName(%s_it_p)
+    %am_raw:i64 = call @objc::objc_msg0(%c_m, %sel_al)
+    %am:i64 = call @objc::objc_msg1(%am_raw, %sel_it, %ns_name)
+
+    %q_title_p:i64 = str.ptr @str_quit
+    %ns_quit:i64 = call @objc::objc_nsstring(%q_title_p)
+    %q_key_p:i64 = str.ptr @str_key_q
+    %ns_key_q:i64 = call @objc::objc_nsstring(%q_key_p)
+    %s_term_p:i64 = str.ptr @sel_terminate
+    %sel_term:i64 = call @objc::sel_registerName(%s_term_p)
+    %s_imi_p:i64 = str.ptr @sel_init_menu_item
+    %sel_imi:i64 = call @objc::sel_registerName(%s_imi_p)
+    %qi_raw:i64 = call @objc::objc_msg0(%c_mi, %sel_al)
+    %qi:i64 = call @objc::objc_msg3(%qi_raw, %sel_imi, %ns_quit, %sel_term, %ns_key_q)
+    call.void @objc::objc_msg_void1(%am, %sel_ai, %qi)
+
+    %s_sub_p:i64 = str.ptr @sel_set_submenu
+    %sel_sub:i64 = call @objc::sel_registerName(%s_sub_p)
+    call.void @objc::objc_msg_void1(%ami, %sel_sub, %am)
+    ret.i64 %mb
+end
+
+pub fn @app_register_custom_view_class(%cls_name_cstr:i64, %draw_rect_imp:i64, %mouse_down_imp:i64, %key_down_imp:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %existing:i64 = call @objc::objc_getClass(%cls_name_cstr)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_existing @create_cls
+  block @ret_existing
+    ret.i64 %existing
+  block @create_cls
+    %sup_p:i64 = str.ptr @cls_nsview
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cls_name_cstr, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @chk_draw @ret_nil
+  block @chk_draw
+    %has_dr:bool = ne.i64 %draw_rect_imp %z
+    cbr %has_dr @add_draw @chk_mouse
+  block @add_draw
+    %s_dr_p:i64 = str.ptr @sel_draw_rect
+    %sel_dr:i64 = call @objc::sel_registerName(%s_dr_p)
+    %e_dr:i64 = str.ptr @enc_draw_rect
+    %ok_dr:bool = call @objc::class_addMethod(%cls, %sel_dr, %draw_rect_imp, %e_dr)
+    br @chk_mouse
+  block @chk_mouse
+    %has_md:bool = ne.i64 %mouse_down_imp %z
+    cbr %has_md @add_mouse @chk_key
+  block @add_mouse
+    %s_md_p:i64 = str.ptr @sel_mouse_down
+    %sel_md:i64 = call @objc::sel_registerName(%s_md_p)
+    %e_ev:i64 = str.ptr @enc_event
+    %ok_md:bool = call @objc::class_addMethod(%cls, %sel_md, %mouse_down_imp, %e_ev)
+    br @chk_key
+  block @chk_key
+    %has_kd:bool = ne.i64 %key_down_imp %z
+    cbr %has_kd @add_key @finish
+  block @add_key
+    %s_kd_p:i64 = str.ptr @sel_key_down
+    %sel_kd:i64 = call @objc::sel_registerName(%s_kd_p)
+    %e_ev2:i64 = str.ptr @enc_event
+    %ok_kd:bool = call @objc::class_addMethod(%cls, %sel_kd, %key_down_imp, %e_ev2)
+    br @finish
+  block @finish
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_view_create(%cls:i64, %rect:val(@cg::CGRect)) -> i64 eff[io]
+  block @entry
+    %s_al_p:i64 = str.ptr @sel_alloc
+    %sel_al:i64 = call @objc::sel_registerName(%s_al_p)
+    %raw:i64 = call @objc::objc_msg0(%cls, %sel_al)
+    %s_if_p:i64 = str.ptr @sel_init_frame
+    %sel_if:i64 = call @objc::sel_registerName(%s_if_p)
+    %view:i64 = call @msg_init_rect(%raw, %sel_if, %rect)
+    ret.i64 %view
+end
+
+pub fn @app_view_attach_metal_layer(%view:i64, %device:i64, %scale:f64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c_ml_p:i64 = str.ptr @cls_cametallayer
+    %cls:i64 = call @objc::objc_getClass(%c_ml_p)
+    %is_nil:bool = eq.i64 %cls %z
+    cbr %is_nil @link_qc @make_layer(%cls)
+  block @link_qc
+    %t_anchor:f64 = call @ca_current_media_time()
+    %cls2:i64 = call @objc::objc_getClass(%c_ml_p)
+    br @make_layer(%cls2)
+  block @make_layer(%c:i64)
+    %s_l_p:i64 = str.ptr @sel_layer
+    %sel_l:i64 = call @objc::sel_registerName(%s_l_p)
+    %layer:i64 = call @objc::objc_msg0(%c, %sel_l)
+    %has_dev:bool = ne.i64 %device %z
+    cbr %has_dev @set_dev @cfg_layer
+  block @set_dev
+    %s_sd_p:i64 = str.ptr @sel_set_device
+    %sel_sd:i64 = call @objc::sel_registerName(%s_sd_p)
+    call.void @objc::objc_msg_void1(%layer, %sel_sd, %device)
+    br @cfg_layer
+  block @cfg_layer
+    %s_pf_p:i64 = str.ptr @sel_set_pixel_format
+    %sel_pf:i64 = call @objc::sel_registerName(%s_pf_p)
+    %bgra8:i64 = const.i64 80
+    call.void @objc::objc_msg_void1(%layer, %sel_pf, %bgra8)
+
+    %s_cs_p:i64 = str.ptr @sel_set_contents_scale
+    %sel_cs:i64 = call @objc::sel_registerName(%s_cs_p)
+    call.void @msg_void_f64_1(%layer, %sel_cs, %scale)
+
+    # Apple AppKit layer-hosting contract: call `setLayer:` BEFORE `setWantsLayer:YES`.
+    %s_sl_p:i64 = str.ptr @sel_set_layer
+    %sel_sl:i64 = call @objc::sel_registerName(%s_sl_p)
+    call.void @objc::objc_msg_void1(%view, %sel_sl, %layer)
+
+    %s_wl_p:i64 = str.ptr @sel_set_wants_layer
+    %sel_wl:i64 = call @objc::sel_registerName(%s_wl_p)
+    %yes:bool = const.bool true
+    call.void @msg_void_bool1(%view, %sel_wl, %yes)
+    ret.i64 %layer
+end
+
+pub fn @app_pasteboard_general() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nspasteboard
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %sn:i64 = str.ptr @sel_general_pb
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %pb:i64 = call @objc::objc_msg0(%cls, %sel)
+    ret.i64 %pb
+end
+
+pub fn @app_open_panel_create() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nsopenpanel
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %sn:i64 = str.ptr @sel_open_panel
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %p:i64 = call @objc::objc_msg0(%cls, %sel)
+    ret.i64 %p
+end
+
+pub fn @app_save_panel_create() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @cls_nssavepanel
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %sn:i64 = str.ptr @sel_save_panel
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %p:i64 = call @objc::objc_msg0(%cls, %sel)
+    ret.i64 %p
+end
+
+pub fn @app_view_add_subview(%parent:i64, %child:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hp:bool = ne.i64 %parent %z
+    %hc:bool = ne.i64 %child %z
+    %ok:bool = and.bool %hp %hc
+    cbr %ok @add @done
+  block @add
+    %sn:i64 = str.ptr @sel_add_subview
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%parent, %sel, %child)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @app_control_set_title(%ctrl:i64, %cstr:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hc:bool = ne.i64 %ctrl %z
+    %hs:bool = ne.i64 %cstr %z
+    %ok:bool = and.bool %hc %hs
+    cbr %ok @set_t @done
+  block @set_t
+    %ns:i64 = call @objc::objc_nsstring(%cstr)
+    %sn:i64 = str.ptr @sel_set_title
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%ctrl, %sel, %ns)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @app_control_set_string(%ctrl:i64, %cstr:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hc:bool = ne.i64 %ctrl %z
+    %hs:bool = ne.i64 %cstr %z
+    %ok:bool = and.bool %hc %hs
+    cbr %ok @set_s @done
+  block @set_s
+    %ns:i64 = call @objc::objc_nsstring(%cstr)
+    %sn:i64 = str.ptr @sel_set_str_val
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%ctrl, %sel, %ns)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @app_control_string_utf8(%ctrl:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hc:bool = ne.i64 %ctrl %z
+    cbr %hc @get_s @ret_nil
+  block @get_s
+    %sn:i64 = str.ptr @sel_str_val
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ns:i64 = call @objc::objc_msg0(%ctrl, %sel)
+    %hn:bool = ne.i64 %ns %z
+    cbr %hn @to_utf8 @ret_nil
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_button_create(%x:f64, %y:f64, %w:f64, %h:f64, %title_cstr:i64, %target:i64, %action_sel_cstr:i64) -> i64 eff[io]
+  block @entry
+    %rect:i64 = stack.alloc.struct @cg::CGRect
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_nsbutton
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @make @ret_nil
+  block @make
+    call.void @cg::cg_rect_set(%rect, %x, %y, %w, %h)
+    %btn:i64 = call @app_view_create(%cls, %rect)
+    %ok_btn:bool = ne.i64 %btn %z
+    cbr %ok_btn @cfg @ret_nil
+  block @cfg
+    %sb_p:i64 = str.ptr @sel_set_bezel_style
+    %sel_sb:i64 = call @objc::sel_registerName(%sb_p)
+    %bezel:i64 = const.i64 1
+    call.void @objc::objc_msg_void1(%btn, %sel_sb, %bezel)
+    %ht:bool = ne.i64 %title_cstr %z
+    cbr %ht @set_title @chk_target
+  block @set_title
+    call.void @app_control_set_title(%btn, %title_cstr)
+    br @chk_target
+  block @chk_target
+    %htg:bool = ne.i64 %target %z
+    cbr %htg @set_target @chk_action
+  block @set_target
+    %st_p:i64 = str.ptr @sel_set_target
+    %sel_st:i64 = call @objc::sel_registerName(%st_p)
+    call.void @objc::objc_msg_void1(%btn, %sel_st, %target)
+    br @chk_action
+  block @chk_action
+    %ha:bool = ne.i64 %action_sel_cstr %z
+    cbr %ha @set_action @done
+  block @set_action
+    %act_sel:i64 = call @objc::sel_registerName(%action_sel_cstr)
+    %sa_p:i64 = str.ptr @sel_set_action
+    %sel_sa:i64 = call @objc::sel_registerName(%sa_p)
+    call.void @objc::objc_msg_void1(%btn, %sel_sa, %act_sel)
+    br @done
+  block @done
+    ret.i64 %btn
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_textfield_create(%x:f64, %y:f64, %w:f64, %h:f64, %initial_cstr:i64) -> i64 eff[io]
+  block @entry
+    %rect:i64 = stack.alloc.struct @cg::CGRect
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_nstextfield
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @make @ret_nil
+  block @make
+    call.void @cg::cg_rect_set(%rect, %x, %y, %w, %h)
+    %tf:i64 = call @app_view_create(%cls, %rect)
+    %ok_tf:bool = ne.i64 %tf %z
+    cbr %ok_tf @chk_init @ret_nil
+  block @chk_init
+    %hi:bool = ne.i64 %initial_cstr %z
+    cbr %hi @set_init @done
+  block @set_init
+    call.void @app_control_set_string(%tf, %initial_cstr)
+    br @done
+  block @done
+    ret.i64 %tf
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_label_create(%x:f64, %y:f64, %w:f64, %h:f64, %text_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %lbl:i64 = call @app_textfield_create(%x, %y, %w, %h, %text_cstr)
+    %ok:bool = ne.i64 %lbl %z
+    cbr %ok @cfg @ret_nil
+  block @cfg
+    %no:bool = const.bool false
+    %se_p:i64 = str.ptr @sel_set_editable
+    %sel_se:i64 = call @objc::sel_registerName(%se_p)
+    call.void @msg_void_bool1(%lbl, %sel_se, %no)
+    %sb_p:i64 = str.ptr @sel_set_bordered
+    %sel_sb:i64 = call @objc::sel_registerName(%sb_p)
+    call.void @msg_void_bool1(%lbl, %sel_sb, %no)
+    %sd_p:i64 = str.ptr @sel_set_draws_bg
+    %sel_sd:i64 = call @objc::sel_registerName(%sd_p)
+    call.void @msg_void_bool1(%lbl, %sel_sd, %no)
+    %ss_p:i64 = str.ptr @sel_set_selectable
+    %sel_ss:i64 = call @objc::sel_registerName(%ss_p)
+    call.void @msg_void_bool1(%lbl, %sel_ss, %no)
+    ret.i64 %lbl
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_pasteboard_set_string(%pb:i64, %cstr:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hp:bool = ne.i64 %pb %z
+    %hs:bool = ne.i64 %cstr %z
+    %ok:bool = and.bool %hp %hs
+    cbr %ok @write @ret_false
+  block @write
+    %sc_p:i64 = str.ptr @sel_clear_contents
+    %sel_sc:i64 = call @objc::sel_registerName(%sc_p)
+    %cc:i64 = call @objc::objc_msg0(%pb, %sel_sc)
+    %ns_str:i64 = call @objc::objc_nsstring(%cstr)
+    %tp:i64 = str.ptr @pb_type_utf8
+    %ns_type:i64 = call @objc::objc_nsstring(%tp)
+    %ss_p:i64 = str.ptr @sel_set_str_for_type
+    %sel_ss:i64 = call @objc::sel_registerName(%ss_p)
+    %res:bool = call @msg_bool2(%pb, %sel_ss, %ns_str, %ns_type)
+    ret.bool %res
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @app_pasteboard_get_string_utf8(%pb:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hp:bool = ne.i64 %pb %z
+    cbr %hp @read @ret_nil
+  block @read
+    %tp:i64 = str.ptr @pb_type_utf8
+    %ns_type:i64 = call @objc::objc_nsstring(%tp)
+    %sg_p:i64 = str.ptr @sel_str_for_type
+    %sel_sg:i64 = call @objc::sel_registerName(%sg_p)
+    %ns_str:i64 = call @objc::objc_msg1(%pb, %sel_sg, %ns_type)
+    %hs:bool = ne.i64 %ns_str %z
+    cbr %hs @to_utf8 @ret_nil
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns_str)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_panel_run_modal_path_utf8(%panel:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hp:bool = ne.i64 %panel %z
+    cbr %hp @run @ret_nil
+  block @run
+    %rm_p:i64 = str.ptr @sel_run_modal
+    %sel_rm:i64 = call @objc::sel_registerName(%rm_p)
+    %rc:i64 = call @objc::objc_msg0(%panel, %sel_rm)
+    %c1:i64 = const.i64 1
+    %accepted:bool = eq.i64 %rc %c1
+    cbr %accepted @get_url @ret_nil
+  block @get_url
+    %u_p:i64 = str.ptr @sel_url
+    %sel_u:i64 = call @objc::sel_registerName(%u_p)
+    %url:i64 = call @objc::objc_msg0(%panel, %sel_u)
+    %hu:bool = ne.i64 %url %z
+    cbr %hu @get_path @ret_nil
+  block @get_path
+    %p_p:i64 = str.ptr @sel_path
+    %sel_p:i64 = call @objc::sel_registerName(%p_p)
+    %ns_path:i64 = call @objc::objc_msg0(%url, %sel_p)
+    %hnp:bool = ne.i64 %ns_path %z
+    cbr %hnp @to_utf8 @ret_nil
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns_path)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_register_window_delegate_class(%cls_name_cstr:i64, %will_close_imp:i64, %did_resize_imp:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hn:bool = ne.i64 %cls_name_cstr %z
+    cbr %hn @lookup @ret_nil
+  block @lookup
+    %existing:i64 = call @objc::objc_getClass(%cls_name_cstr)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_existing @create_cls
+  block @ret_existing
+    ret.i64 %existing
+  block @create_cls
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %ok_sup:bool = ne.i64 %sup %z
+    cbr %ok_sup @alloc_cls @ret_nil
+  block @alloc_cls
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cls_name_cstr, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @chk_close @ret_nil
+  block @chk_close
+    %hc:bool = ne.i64 %will_close_imp %z
+    cbr %hc @add_close @chk_resize
+  block @add_close
+    %sc_p:i64 = str.ptr @sel_win_will_close
+    %sel_c:i64 = call @objc::sel_registerName(%sc_p)
+    %ec:i64 = str.ptr @enc_event
+    %ok_c:bool = call @objc::class_addMethod(%cls, %sel_c, %will_close_imp, %ec)
+    br @chk_resize
+  block @chk_resize
+    %hr:bool = ne.i64 %did_resize_imp %z
+    cbr %hr @add_resize @finish
+  block @add_resize
+    %sr_p:i64 = str.ptr @sel_win_did_resize
+    %sel_r:i64 = call @objc::sel_registerName(%sr_p)
+    %er:i64 = str.ptr @enc_event
+    %ok_r:bool = call @objc::class_addMethod(%cls, %sel_r, %did_resize_imp, %er)
+    br @finish
+  block @finish
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
+end

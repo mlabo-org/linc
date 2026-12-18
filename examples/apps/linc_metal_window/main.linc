@@ -1,0 +1,691 @@
+module linc_metal_window
+
+import "std/result.linc" as res
+import "std/sys.linc" as sys
+import "std/objc.linc" as objc
+import "std/metal.linc" as mtl
+
+# Real-time 60fps Apple Silicon Metal GPU Compute -> Native macOS NSWindow Studio
+# Modes:
+#   default   : Interactive 640x480 60fps NSWindow with live Shader/Pause/Reset NSButtons
+#   --smoke   : Automated AppKit + Metal GPU + NSButton.performClick: verification
+#   --bench   : 60-frame GPU rendering throughput benchmark
+
+const @msl_shader:str = "#include <metal_stdlib>\nusing namespace metal;\nstruct Uniforms { uint width; uint height; uint frame; uint mode; };\nkernel void render_frame(device uchar4* out [[buffer(0)]], constant Uniforms& u [[buffer(1)]], uint2 gid [[thread_position_in_grid]]) {\n    if (gid.x >= u.width || gid.y >= u.height) return;\n    float t = float(u.frame) * 0.045f;\n    float2 uv = (float2(gid) - 0.5f * float2(u.width, u.height)) / float(u.height);\n    uv.y = -uv.y;\n    float3 col;\n    if (u.mode == 1u) {\n        float v1 = sin(uv.x * 10.0f + t * 1.4f);\n        float v2 = sin(uv.y * 10.0f - t * 1.1f);\n        float v3 = sin((uv.x + uv.y) * 8.0f + t);\n        float v4 = sin(length(uv) * 14.0f - t * 2.2f);\n        float p = (v1 + v2 + v3 + v4) * 0.25f;\n        col = float3(0.5f + 0.5f * sin(3.14f * p + 0.2f), 0.5f + 0.5f * sin(3.14f * p + 2.2f), 0.5f + 0.5f * sin(3.14f * p + 4.2f));\n    } else {\n        float3 ro = float3(0.0f, 0.35f, -3.2f);\n        float3 rd = normalize(float3(uv.x * 1.25f, uv.y * 1.25f, 1.35f));\n        float3 sp = float3(0.45f * sin(t), 0.15f + 0.25f * abs(sin(t * 1.7f)), 0.0f);\n        float3 orb = float3(sp.x + 1.15f * cos(t * 2.1f), 0.35f + 0.2f * sin(t * 2.5f), sp.z + 1.15f * sin(t * 2.1f));\n        float3 oc = ro - sp;\n        float b = dot(oc, rd);\n        float c = dot(oc, oc) - 0.5625f;\n        float h = b * b - c;\n        float t_hit = 1e9f;\n        int hit_id = 0;\n        if (h > 0.0f) { float th = -b - sqrt(h); if (th > 0.01f) { t_hit = th; hit_id = 1; } }\n        float3 oc2 = ro - orb;\n        float b2 = dot(oc2, rd);\n        float h2 = b2 * b2 - (dot(oc2, oc2) - 0.0625f);\n        if (h2 > 0.0f) { float th2 = -b2 - sqrt(h2); if (th2 > 0.01f && th2 < t_hit) { t_hit = th2; hit_id = 2; } }\n        if (rd.y < -0.001f) { float tf = (-0.65f - ro.y) / rd.y; if (tf > 0.01f && tf < t_hit) { t_hit = tf; hit_id = 3; } }\n        float3 ldir = normalize(float3(0.6f, 0.9f, -0.5f));\n        if (hit_id == 1) {\n            float3 p = ro + rd * t_hit;\n            float3 n = normalize(p - sp);\n            float diff = max(dot(n, ldir), 0.0f);\n            float3 hvec = normalize(ldir - rd);\n            float spec = pow(max(dot(n, hvec), 0.0f), 40.0f);\n            float fres = pow(1.0f - max(dot(n, -rd), 0.0f), 3.0f);\n            col = float3(0.12f, 0.45f, 0.95f) * (0.18f + 0.82f * diff) + float3(0.95f, 0.97f, 1.0f) * spec + float3(0.25f, 0.92f, 1.0f) * fres * 0.65f;\n        } else if (hit_id == 2) {\n            float3 p = ro + rd * t_hit;\n            float3 n = normalize(p - orb);\n            float diff = max(dot(n, ldir), 0.0f);\n            col = float3(1.0f, 0.32f, 0.58f) * (0.25f + 0.75f * diff) + float3(1.0f, 0.85f, 0.6f) * 0.2f;\n        } else if (hit_id == 3) {\n            float3 p = ro + rd * t_hit;\n            int cx = int(floor(p.x * 1.5f));\n            int cz = int(floor((p.z + t * 0.6f) * 1.5f));\n            float chk = ((cx + cz) & 1) == 0 ? 0.82f : 0.14f;\n            float fog = exp(-t_hit * 0.09f);\n            float3 base = float3(chk * 0.85f, chk * 0.9f, chk);\n            float3 sky = float3(0.05f, 0.07f, 0.14f);\n            col = mix(sky, base, fog);\n        } else {\n            float g = clamp(uv.y + 0.5f, 0.0f, 1.0f);\n            col = mix(float3(0.05f, 0.07f, 0.14f), float3(0.14f, 0.18f, 0.34f), g);\n        }\n    }\n    col = clamp(sqrt(max(col, 0.0f)), 0.0f, 1.0f);\n    out[gid.y * u.width + gid.x] = uchar4(uchar(col.x * 255.0f), uchar(col.y * 255.0f), uchar(col.z * 255.0f), 255u);\n}\n"
+
+const @fn_render:str = "render_frame"
+const @arg_smoke:str = "--smoke"
+const @arg_bench:str = "--bench"
+
+const @cls_nsobject:str = "NSObject"
+const @cls_nsapp:str = "NSApplication"
+const @cls_nswindow:str = "NSWindow"
+const @cls_nsimage:str = "NSImage"
+const @cls_nsimageview:str = "NSImageView"
+const @cls_nsbutton:str = "NSButton"
+const @cls_nstimer:str = "NSTimer"
+const @cls_nsview:str = "NSView"
+const @cls_ctrl:str = "LincMetalStudioController"
+
+const @sel_shared_app:str = "sharedApplication"
+const @sel_set_policy:str = "setActivationPolicy:"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_init_win:str = "initWithContentRect:styleMask:backing:defer:"
+const @sel_set_title:str = "setTitle:"
+const @sel_set_delegate:str = "setDelegate:"
+const @sel_init_cgimg:str = "initWithCGImage:size:"
+const @sel_init_frame:str = "initWithFrame:"
+const @sel_set_frame:str = "setFrame:"
+const @sel_set_image:str = "setImage:"
+const @sel_set_content:str = "setContentView:"
+const @sel_add_subview:str = "addSubview:"
+const @sel_btn_title:str = "buttonWithTitle:target:action:"
+const @sel_perform_click:str = "performClick:"
+const @sel_sched_timer:str = "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"
+const @sel_invalidate:str = "invalidate"
+const @sel_center:str = "center"
+const @sel_order_front:str = "makeKeyAndOrderFront:"
+const @sel_activate:str = "activateIgnoringOtherApps:"
+const @sel_run:str = "run"
+const @sel_terminate:str = "terminate:"
+
+const @sel_win_close:str = "windowWillClose:"
+const @sel_on_tick:str = "onTick:"
+const @sel_on_mode:str = "onToggleMode:"
+const @sel_on_pause:str = "onTogglePause:"
+const @sel_on_reset:str = "onReset:"
+const @imp_types:str = "v@:@"
+
+const @btn_mode_lbl:str = "Shader: Ray / Plasma"
+const @btn_pause_lbl:str = "Pause / Resume"
+const @btn_reset_lbl:str = "Reset"
+
+const @t_prefix:str = "linc Metal GPU Studio ("
+const @t_mid1:str = ") | Frame #"
+const @t_mid_ray:str = " | Raymarch | "
+const @t_mid_pls:str = " | Plasma | "
+const @t_suffix:str = " us/frame"
+
+const @out_gpu:str = "gpu="
+const @out_m0:str = " mode0_hash="
+const @out_m1:str = " mode1_hash="
+const @out_us:str = " gpu_us="
+const @out_ready:str = " gui_ready=1"
+const @out_bframes:str = " frames=60 total_us="
+const @out_bavg:str = " avg_us="
+const @out_bhash:str = " hash="
+
+extern "/usr/lib/libSystem.B.dylib" fn @c_strcmp(%a:i64, %b:i64) -> i64 as "_strcmp"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_bool(%obj:i64, %sel:i64, %b:bool) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool_i64(%obj:i64, %sel:i64, %v:i64) -> bool as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_init_cgimg(%obj:i64, %sel:i64, %cg:i64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_set_frame(%obj:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_sched_timer(%cls:i64, %sel:i64, %ti:f64, %target:i64, %action:i64, %user:i64, %rep:bool) -> i64 as "_objc_msgSend"
+
+extern "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit" fn @NSApplicationLoad() -> bool
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceCreateDeviceRGB() -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGColorSpaceRelease(%cs:i64) -> void
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGDataProviderCreateWithData(%info:i64, %data:i64, %size:i64, %rel:i64) -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGDataProviderRelease(%p:i64) -> void
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageCreate(%w:i64, %h:i64, %bpc:i64, %bpp:i64, %bpr:i64, %cs:i64, %info:i64, %prov:i64, %decode:i64, %interp:i64, %intent:i64) -> i64
+extern "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics" fn @CGImageRelease(%img:i64) -> void
+
+struct @FrameUniforms
+  width:u32
+  height:u32
+  frame:u32
+  mode:u32
+end
+
+struct @AppState
+  dev:i64
+  queue:i64
+  pso:i64
+  buf_rgba:i64
+  rgba_ptr:i64
+  buf_uni:i64
+  uni_ptr:i64
+  cs:i64
+  app:i64
+  win:i64
+  img_view:i64
+  timer:i64
+  gpu_name_ptr:i64
+  gpu_name_len:i64
+  frame:i64
+  mode:i64
+  paused:i64
+  last_gpu_us:i64
+end
+
+static @g_app:bytes[256]
+static @g_err:bytes[16]
+static @g_grid:bytes[32]
+static @g_tg:bytes[32]
+static @g_title_raw:bytes[256]
+static @g_title_bb:bytes[32]
+
+fn @render_gpu_frame(%st:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %uni_p:i64 = field.load @AppState.uni_ptr %st
+    %fr:i64 = field.load @AppState.frame %st
+    %md:i64 = field.load @AppState.mode %st
+
+    field.store @FrameUniforms.width %uni_p %w
+    field.store @FrameUniforms.height %uni_p %h
+    field.store @FrameUniforms.frame %uni_p %fr
+    field.store @FrameUniforms.mode %uni_p %md
+
+    %t0:i64 = call @sys::sys_uptime_ns()
+    %queue:i64 = field.load @AppState.queue %st
+    %pso:i64 = field.load @AppState.pso %st
+    %buf_rgba:i64 = field.load @AppState.buf_rgba %st
+    %buf_uni:i64 = field.load @AppState.buf_uni %st
+
+    %cb:i64 = call @mtl::mtl_command_buffer(%queue)
+    %enc:i64 = call @mtl::mtl_compute_encoder(%cb)
+    call.void @mtl::mtl_set_pso(%enc, %pso)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_rgba, %z, %z)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_uni, %z, %one)
+
+    %gp:i64 = static.ptr @g_grid
+    %tp:i64 = static.ptr @g_tg
+    %c16:i64 = const.i64 16
+    call.void @mtl::mtl_size_set(%gp, %w, %h, %one)
+    call.void @mtl::mtl_size_set(%tp, %c16, %c16, %one)
+
+    call.void @mtl::mtl_dispatch_threads(%enc, %gp, %tp)
+    call.void @mtl::mtl_end_encoding(%enc)
+    call.void @mtl::mtl_commit(%cb)
+    call.void @mtl::mtl_wait_completed(%cb)
+
+    %t1:i64 = call @sys::sys_uptime_ns()
+    %dt_ns:i64 = sub.i64 %t1 %t0
+    %c1000:i64 = const.i64 1000
+    %dt_us:i64 = div.i64 %dt_ns %c1000
+    field.store @AppState.last_gpu_us %st %dt_us
+    ret.i64 %dt_us
+end
+
+fn @present_frame_to_window(%st:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %w:i64 = const.i64 640
+    %h:i64 = const.i64 480
+    %bpc:i64 = const.i64 8
+    %bpp:i64 = const.i64 32
+    %bpr:i64 = const.i64 2560
+    %bytes:i64 = const.i64 1228800
+    %bmp_info:i64 = const.i64 1
+    %rgba_p:i64 = field.load @AppState.rgba_ptr %st
+    %cs:i64 = field.load @AppState.cs %st
+
+    %prov:i64 = call @CGDataProviderCreateWithData(%z, %rgba_p, %bytes, %z)
+    %cg:i64 = call @CGImageCreate(%w, %h, %bpc, %bpp, %bpr, %cs, %bmp_info, %prov, %z, %z, %z)
+
+    %cls_nsimg_p:i64 = str.ptr @cls_nsimage
+    %cls_nsimg:i64 = call @objc::objc_getClass(%cls_nsimg_p)
+    %s_alloc:i64 = str.ptr @sel_alloc
+    %sel_alloc:i64 = call @objc::sel_registerName(%s_alloc)
+    %img_alloc:i64 = call @objc::objc_msg0(%cls_nsimg, %sel_alloc)
+    %s_init_cg:i64 = str.ptr @sel_init_cgimg
+    %sel_init_cg:i64 = call @objc::sel_registerName(%s_init_cg)
+    %wf:f64 = const.f64 640.0
+    %hf:f64 = const.f64 480.0
+    %nsimg:i64 = call @msg_init_cgimg(%img_alloc, %sel_init_cg, %cg, %wf, %hf)
+
+    %iv:i64 = field.load @AppState.img_view %st
+    %s_set_img:i64 = str.ptr @sel_set_image
+    %sel_set_img:i64 = call @objc::sel_registerName(%s_set_img)
+    call.void @objc::objc_msg_void1(%iv, %sel_set_img, %nsimg)
+
+    call.void @objc::objc_release(%nsimg)
+    call.void @CGImageRelease(%cg)
+    call.void @CGDataProviderRelease(%prov)
+
+    # Update window title bar with live GPU frame time
+    %bb:i64 = static.ptr @g_title_bb
+    %raw:i64 = static.ptr @g_title_raw
+    %cap:i64 = static.len @g_title_raw
+    call.void @res::buf_init(%bb, %raw, %cap)
+
+    %tp:i64 = str.ptr @t_prefix
+    %tl:i64 = str.len @t_prefix
+    %k0:bool = call @res::buf_push_bytes(%bb, %tp, %tl)
+    %gnp:i64 = field.load @AppState.gpu_name_ptr %st
+    %gnl:i64 = field.load @AppState.gpu_name_len %st
+    %k1:bool = call @res::buf_push_bytes(%bb, %gnp, %gnl)
+    %m1p:i64 = str.ptr @t_mid1
+    %m1l:i64 = str.len @t_mid1
+    %k2:bool = call @res::buf_push_bytes(%bb, %m1p, %m1l)
+    %fr:i64 = field.load @AppState.frame %st
+    %k3:bool = call @res::buf_push_i64(%bb, %fr)
+    %md:i64 = field.load @AppState.mode %st
+    %is_m1:bool = eq.i64 %md %bmp_info
+    cbr %is_m1 @lbl_pls @lbl_ray
+  block @lbl_pls
+    %mp:i64 = str.ptr @t_mid_pls
+    %ml:i64 = str.len @t_mid_pls
+    %k4p:bool = call @res::buf_push_bytes(%bb, %mp, %ml)
+    br @finish_title
+  block @lbl_ray
+    %mr:i64 = str.ptr @t_mid_ray
+    %mrl:i64 = str.len @t_mid_ray
+    %k4r:bool = call @res::buf_push_bytes(%bb, %mr, %mrl)
+    br @finish_title
+  block @finish_title
+    %us:i64 = field.load @AppState.last_gpu_us %st
+    %k5:bool = call @res::buf_push_i64(%bb, %us)
+    %sp:i64 = str.ptr @t_suffix
+    %sl:i64 = str.len @t_suffix
+    %k6:bool = call @res::buf_push_bytes(%bb, %sp, %sl)
+    %k7:bool = call @res::buf_terminate_nul(%bb)
+
+    %nst:i64 = call @objc::objc_nsstring(%raw)
+    %win:i64 = field.load @AppState.win %st
+    %s_title:i64 = str.ptr @sel_set_title
+    %sel_title:i64 = call @objc::sel_registerName(%s_title)
+    call.void @objc::objc_msg_void1(%win, %sel_title, %nst)
+    ret.void
+end
+
+fn @hash_rgba_u32(%ptr:i64, %n_pixels:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %h0:i64 = const.i64 -3750763034362895579
+    br @loop(%z, %h0)
+  block @loop(%i:i64, %h:i64)
+    %done:bool = ge.i64 %i %n_pixels
+    cbr %done @exit(%h) @step
+  block @step
+    %c4:i64 = const.i64 4
+    %off:i64 = mul.i64 %i %c4
+    %px:i64 = mem.load.u32 %ptr %off
+    %prime:i64 = const.i64 1099511628211
+    %hx:i64 = xor.i64 %h %px
+    %nh:i64 = mul.i64 %hx %prime
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    br @loop(%ni, %nh)
+  block @exit(%out:i64)
+    ret.i64 %out
+end
+
+fn @on_window_close(%self:i64, %cmd:i64, %notif:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_app
+    %tm:i64 = field.load @AppState.timer %st
+    %z:i64 = const.i64 0
+    %has_tm:bool = ne.i64 %tm %z
+    cbr %has_tm @stop_tm @term_app
+  block @stop_tm
+    %si:i64 = str.ptr @sel_invalidate
+    %seli:i64 = call @objc::sel_registerName(%si)
+    call.void @objc::objc_msg_void0(%tm, %seli)
+    br @term_app
+  block @term_app
+    %app:i64 = field.load @AppState.app %st
+    %sterm:i64 = str.ptr @sel_terminate
+    %sel_t:i64 = call @objc::sel_registerName(%sterm)
+    call.void @objc::objc_msg_void1(%app, %sel_t, %z)
+    ret.void
+end
+
+fn @on_tick(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_app
+    %paused:i64 = field.load @AppState.paused %st
+    %z:i64 = const.i64 0
+    %is_p:bool = ne.i64 %paused %z
+    cbr %is_p @done @step_render
+  block @step_render
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %us:i64 = call @render_gpu_frame(%st)
+    call.void @present_frame_to_window(%st)
+    %fr:i64 = field.load @AppState.frame %st
+    %one:i64 = const.i64 1
+    %nfr:i64 = add.i64 %fr %one
+    field.store @AppState.frame %st %nfr
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_toggle_mode(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_app
+    %md:i64 = field.load @AppState.mode %st
+    %one:i64 = const.i64 1
+    %nmd:i64 = xor.i64 %md %one
+    field.store @AppState.mode %st %nmd
+    %us:i64 = call @render_gpu_frame(%st)
+    call.void @present_frame_to_window(%st)
+    ret.void
+end
+
+fn @on_toggle_pause(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_app
+    %p:i64 = field.load @AppState.paused %st
+    %one:i64 = const.i64 1
+    %np:i64 = xor.i64 %p %one
+    field.store @AppState.paused %st %np
+    ret.void
+end
+
+fn @on_reset(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %st:i64 = static.ptr @g_app
+    %z:i64 = const.i64 0
+    field.store @AppState.frame %st %z
+    field.store @AppState.paused %st %z
+    %us:i64 = call @render_gpu_frame(%st)
+    call.void @present_frame_to_window(%st)
+    ret.void
+end
+
+fn @create_button(%title_cstr:i64, %target:i64, %action_sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 eff[io]
+  block @entry
+    %nst:i64 = call @objc::objc_nsstring(%title_cstr)
+    %cp:i64 = str.ptr @cls_nsbutton
+    %cls:i64 = call @objc::objc_getClass(%cp)
+    %sp:i64 = str.ptr @sel_btn_title
+    %sel:i64 = call @objc::sel_registerName(%sp)
+    %btn:i64 = call @objc::objc_msg3(%cls, %sel, %nst, %target, %action_sel)
+    %sfp:i64 = str.ptr @sel_set_frame
+    %selsf:i64 = call @objc::sel_registerName(%sfp)
+    call.void @msg_set_frame(%btn, %selsf, %x, %y, %w, %h)
+    ret.i64 %btn
+end
+
+fn @init_metal_engine(%st:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %dev:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %has_dev:bool = ne.i64 %dev %z
+    cbr %has_dev @make_pipe @fail
+  block @make_pipe
+    %gnp:i64 = call @mtl::mtl_device_name_utf8(%dev)
+    %gnl:i64 = call @sys::c_strlen(%gnp)
+    %queue:i64 = call @mtl::mtl_new_queue(%dev)
+    %src_p:i64 = str.ptr @msl_shader
+    %fn_p:i64 = str.ptr @fn_render
+    %err_p:i64 = static.ptr @g_err
+    %pso:i64 = call @mtl::mtl_compile_pso(%dev, %src_p, %fn_p, %err_p)
+    %pso_ok:bool = ne.i64 %pso %z
+    cbr %pso_ok @alloc_bufs @fail
+  block @alloc_bufs
+    %rgba_bytes:i64 = const.i64 1228800
+    %uni_bytes:i64 = struct.size @FrameUniforms
+    %buf_rgba:i64 = call @mtl::mtl_new_shared_buffer(%dev, %rgba_bytes)
+    %rgba_ptr:i64 = call @mtl::mtl_buffer_contents(%buf_rgba)
+    %buf_uni:i64 = call @mtl::mtl_new_shared_buffer(%dev, %uni_bytes)
+    %uni_ptr:i64 = call @mtl::mtl_buffer_contents(%buf_uni)
+    %cs:i64 = call @CGColorSpaceCreateDeviceRGB()
+
+    field.store @AppState.dev %st %dev
+    field.store @AppState.queue %st %queue
+    field.store @AppState.pso %st %pso
+    field.store @AppState.buf_rgba %st %buf_rgba
+    field.store @AppState.rgba_ptr %st %rgba_ptr
+    field.store @AppState.buf_uni %st %buf_uni
+    field.store @AppState.uni_ptr %st %uni_ptr
+    field.store @AppState.cs %st %cs
+    field.store @AppState.gpu_name_ptr %st %gnp
+    field.store @AppState.gpu_name_len %st %gnl
+    field.store @AppState.frame %st %z
+    field.store @AppState.mode %st %z
+    field.store @AppState.paused %st %z
+    field.store @AppState.last_gpu_us %st %z
+    %t:bool = const.bool true
+    ret.bool %t
+  block @fail
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @release_metal_engine(%st:i64) -> void eff[io]
+  block @entry
+    %cs:i64 = field.load @AppState.cs %st
+    call.void @CGColorSpaceRelease(%cs)
+    %bu:i64 = field.load @AppState.buf_uni %st
+    call.void @objc::objc_release(%bu)
+    %br:i64 = field.load @AppState.buf_rgba %st
+    call.void @objc::objc_release(%br)
+    %pso:i64 = field.load @AppState.pso %st
+    call.void @objc::objc_release(%pso)
+    %q:i64 = field.load @AppState.queue %st
+    call.void @objc::objc_release(%q)
+    %d:i64 = field.load @AppState.dev %st
+    call.void @objc::objc_release(%d)
+    ret.void
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %st:i64 = static.ptr @g_app
+
+    %argc:i64 = os.argc
+    %has_arg:bool = gt.i64 %argc %one
+    cbr %has_arg @check_arg @mode_interactive
+
+  block @check_arg
+    %a1:i64 = os.argv %one
+    %sp:i64 = str.ptr @arg_smoke
+    %cs:i64 = call @c_strcmp(%a1, %sp)
+    %is_smoke:bool = eq.i64 %cs %z
+    cbr %is_smoke @run_gui(%one) @check_bench
+
+  block @check_bench
+    %bp:i64 = str.ptr @arg_bench
+    %cb:i64 = call @c_strcmp(%a1, %bp)
+    %is_bench:bool = eq.i64 %cb %z
+    cbr %is_bench @run_bench @mode_interactive
+
+  block @mode_interactive
+    br @run_gui(%z)
+
+  block @run_bench
+    %ok_b:bool = call @init_metal_engine(%st)
+    cbr %ok_b @bench_start @fail_exit
+
+  block @bench_start
+    %t0:i64 = call @sys::sys_uptime_ns()
+    %n60:i64 = const.i64 60
+    br @bench_loop(%z)
+
+  block @bench_loop(%bi:i64)
+    %bdone:bool = ge.i64 %bi %n60
+    cbr %bdone @bench_done @bench_step
+
+  block @bench_step
+    field.store @AppState.frame %st %bi
+    %u_ign:i64 = call @render_gpu_frame(%st)
+    %nbi:i64 = add.i64 %bi %one
+    br @bench_loop(%nbi)
+
+  block @bench_done
+    %t1:i64 = call @sys::sys_uptime_ns()
+    %tot_ns:i64 = sub.i64 %t1 %t0
+    %c1000:i64 = const.i64 1000
+    %tot_us:i64 = div.i64 %tot_ns %c1000
+    %avg_us:i64 = div.i64 %tot_us %n60
+    %rp:i64 = field.load @AppState.rgba_ptr %st
+    %npx:i64 = const.i64 307200
+    %bh:i64 = call @hash_rgba_u32(%rp, %npx)
+    %gnp:i64 = field.load @AppState.gpu_name_ptr %st
+    %gnl:i64 = field.load @AppState.gpu_name_len %st
+
+    io.write_str @out_gpu
+    io.write_buf %gnp %gnl
+    io.write_str @out_bframes
+    io.write_i64 %tot_us
+    io.write_str @out_bavg
+    io.write_i64 %avg_us
+    io.write_str @out_bhash
+    io.write_i64 %bh
+    io.write_nl
+
+    call.void @release_metal_engine(%st)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+
+  block @run_gui(%is_smoke_flag:i64)
+    %loaded:bool = call @NSApplicationLoad()
+    %ok_m:bool = call @init_metal_engine(%st)
+    cbr %ok_m @build_window @fail_exit
+
+  block @build_window
+    %cls_app_p:i64 = str.ptr @cls_nsapp
+    %cls_app:i64 = call @objc::objc_getClass(%cls_app_p)
+    %s_sh:i64 = str.ptr @sel_shared_app
+    %sel_sh:i64 = call @objc::sel_registerName(%s_sh)
+    %app:i64 = call @objc::objc_msg0(%cls_app, %sel_sh)
+    field.store @AppState.app %st %app
+
+    %s_pol:i64 = str.ptr @sel_set_policy
+    %sel_pol:i64 = call @objc::sel_registerName(%s_pol)
+    %pol_ok:bool = call @msg_bool_i64(%app, %sel_pol, %z)
+
+    # Register controller class with 5 ObjC IMP callbacks
+    %cls_nso_p:i64 = str.ptr @cls_nsobject
+    %cls_nso:i64 = call @objc::objc_getClass(%cls_nso_p)
+    %cname:i64 = str.ptr @cls_ctrl
+    %ccls:i64 = call @objc::objc_allocateClassPair(%cls_nso, %cname, %z)
+    %types:i64 = str.ptr @imp_types
+
+    %sel_wc_p:i64 = str.ptr @sel_win_close
+    %sel_wc:i64 = call @objc::sel_registerName(%sel_wc_p)
+    %imp_wc:i64 = fn.ptr @on_window_close
+    %am0:bool = call @objc::class_addMethod(%ccls, %sel_wc, %imp_wc, %types)
+
+    %sel_tk_p:i64 = str.ptr @sel_on_tick
+    %sel_tk:i64 = call @objc::sel_registerName(%sel_tk_p)
+    %imp_tk:i64 = fn.ptr @on_tick
+    %am1:bool = call @objc::class_addMethod(%ccls, %sel_tk, %imp_tk, %types)
+
+    %sel_md_p:i64 = str.ptr @sel_on_mode
+    %sel_md:i64 = call @objc::sel_registerName(%sel_md_p)
+    %imp_md:i64 = fn.ptr @on_toggle_mode
+    %am2:bool = call @objc::class_addMethod(%ccls, %sel_md, %imp_md, %types)
+
+    %sel_ps_p:i64 = str.ptr @sel_on_pause
+    %sel_ps:i64 = call @objc::sel_registerName(%sel_ps_p)
+    %imp_ps:i64 = fn.ptr @on_toggle_pause
+    %am3:bool = call @objc::class_addMethod(%ccls, %sel_ps, %imp_ps, %types)
+
+    %sel_rs_p:i64 = str.ptr @sel_on_reset
+    %sel_rs:i64 = call @objc::sel_registerName(%sel_rs_p)
+    %imp_rs:i64 = fn.ptr @on_reset
+    %am4:bool = call @objc::class_addMethod(%ccls, %sel_rs, %imp_rs, %types)
+
+    call.void @objc::objc_registerClassPair(%ccls)
+
+    %s_alloc:i64 = str.ptr @sel_alloc
+    %sel_alloc:i64 = call @objc::sel_registerName(%s_alloc)
+    %s_init:i64 = str.ptr @sel_init
+    %sel_init:i64 = call @objc::sel_registerName(%s_init)
+    %ctrl_a:i64 = call @objc::objc_msg0(%ccls, %sel_alloc)
+    %ctrl:i64 = call @objc::objc_msg0(%ctrl_a, %sel_init)
+
+    # Create NSWindow (640x524: 480 GPU canvas + 44 top/bottom control bar)
+    %cls_win_p:i64 = str.ptr @cls_nswindow
+    %cls_win:i64 = call @objc::objc_getClass(%cls_win_p)
+    %win_a:i64 = call @objc::objc_msg0(%cls_win, %sel_alloc)
+    %s_iwin:i64 = str.ptr @sel_init_win
+    %sel_iwin:i64 = call @objc::sel_registerName(%s_iwin)
+    %f0:f64 = const.f64 0.0
+    %fw:f64 = const.f64 640.0
+    %fh_win:f64 = const.f64 524.0
+    %style:i64 = const.i64 7
+    %backing:i64 = const.i64 2
+    %fbool:bool = const.bool false
+    %win:i64 = call @objc::objc_msg_rect_u64_u64_bool(%win_a, %sel_iwin, %f0, %f0, %fw, %fh_win, %style, %backing, %fbool)
+    field.store @AppState.win %st %win
+
+    %s_del:i64 = str.ptr @sel_set_delegate
+    %sel_del:i64 = call @objc::sel_registerName(%s_del)
+    call.void @objc::objc_msg_void1(%win, %sel_del, %ctrl)
+
+    # Root container NSView + NSImageView (y=44, h=480) + 3 NSButtons (y=8, h=28)
+    %cls_v_p:i64 = str.ptr @cls_nsview
+    %cls_v:i64 = call @objc::objc_getClass(%cls_v_p)
+    %v_a:i64 = call @objc::objc_msg0(%cls_v, %sel_alloc)
+    %s_ifrm:i64 = str.ptr @sel_init_frame
+    %sel_ifrm:i64 = call @objc::sel_registerName(%s_ifrm)
+    %root_v:i64 = call @objc::objc_msg_rect1(%v_a, %sel_ifrm, %f0, %f0, %fw, %fh_win)
+
+    %cls_iv_p:i64 = str.ptr @cls_nsimageview
+    %cls_iv:i64 = call @objc::objc_getClass(%cls_iv_p)
+    %iv_a:i64 = call @objc::objc_msg0(%cls_iv, %sel_alloc)
+    %fy44:f64 = const.f64 44.0
+    %fh480:f64 = const.f64 480.0
+    %iv:i64 = call @objc::objc_msg_rect1(%iv_a, %sel_ifrm, %f0, %fy44, %fw, %fh480)
+    field.store @AppState.img_view %st %iv
+
+    %s_add:i64 = str.ptr @sel_add_subview
+    %sel_add:i64 = call @objc::sel_registerName(%s_add)
+    call.void @objc::objc_msg_void1(%root_v, %sel_add, %iv)
+
+    %bx1:f64 = const.f64 14.0
+    %by:f64 = const.f64 8.0
+    %bw1:f64 = const.f64 176.0
+    %bh_btn:f64 = const.f64 28.0
+    %l_bm:i64 = str.ptr @btn_mode_lbl
+    %btn_mode:i64 = call @create_button(%l_bm, %ctrl, %sel_md, %bx1, %by, %bw1, %bh_btn)
+    call.void @objc::objc_msg_void1(%root_v, %sel_add, %btn_mode)
+
+    %bx2:f64 = const.f64 204.0
+    %bw2:f64 = const.f64 136.0
+    %l_bp:i64 = str.ptr @btn_pause_lbl
+    %btn_pause:i64 = call @create_button(%l_bp, %ctrl, %sel_ps, %bx2, %by, %bw2, %bh_btn)
+    call.void @objc::objc_msg_void1(%root_v, %sel_add, %btn_pause)
+
+    %bx3:f64 = const.f64 354.0
+    %bw3:f64 = const.f64 90.0
+    %l_br:i64 = str.ptr @btn_reset_lbl
+    %btn_reset:i64 = call @create_button(%l_br, %ctrl, %sel_rs, %bx3, %by, %bw3, %bh_btn)
+    call.void @objc::objc_msg_void1(%root_v, %sel_add, %btn_reset)
+
+    %s_sc:i64 = str.ptr @sel_set_content
+    %sel_sc:i64 = call @objc::sel_registerName(%s_sc)
+    call.void @objc::objc_msg_void1(%win, %sel_sc, %root_v)
+
+    # Render initial GPU frame #0 (Mode 0: Raymarch)
+    %us0:i64 = call @render_gpu_frame(%st)
+    call.void @present_frame_to_window(%st)
+
+    %smoke_now:bool = ne.i64 %is_smoke_flag %z
+    cbr %smoke_now @do_smoke @do_interactive
+
+  block @do_smoke
+    %rp_s:i64 = field.load @AppState.rgba_ptr %st
+    %npx_s:i64 = const.i64 307200
+    %h_m0:i64 = call @hash_rgba_u32(%rp_s, %npx_s)
+
+    # Trigger live AppKit NSButton.performClick: -> switches GPU shader to Mode 1 (Plasma) & re-renders!
+    %s_pc:i64 = str.ptr @sel_perform_click
+    %sel_pc:i64 = call @objc::sel_registerName(%s_pc)
+    call.void @objc::objc_msg_void1(%btn_mode, %sel_pc, %z)
+    %h_m1:i64 = call @hash_rgba_u32(%rp_s, %npx_s)
+
+    %gnp_s:i64 = field.load @AppState.gpu_name_ptr %st
+    %gnl_s:i64 = field.load @AppState.gpu_name_len %st
+    io.write_str @out_gpu
+    io.write_buf %gnp_s %gnl_s
+    io.write_str @out_m0
+    io.write_i64 %h_m0
+    io.write_str @out_m1
+    io.write_i64 %h_m1
+    io.write_str @out_us
+    io.write_i64 %us0
+    io.write_str @out_ready
+    io.write_nl
+
+    call.void @release_metal_engine(%st)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+
+  block @do_interactive
+    %cls_tm_p:i64 = str.ptr @cls_nstimer
+    %cls_tm:i64 = call @objc::objc_getClass(%cls_tm_p)
+    %s_tm:i64 = str.ptr @sel_sched_timer
+    %sel_tm:i64 = call @objc::sel_registerName(%s_tm)
+    %dt60:f64 = const.f64 0.016666666666666666
+    %tbool:bool = const.bool true
+    %tm:i64 = call @msg_sched_timer(%cls_tm, %sel_tm, %dt60, %ctrl, %sel_tk, %z, %tbool)
+    field.store @AppState.timer %st %tm
+
+    %s_ctr:i64 = str.ptr @sel_center
+    %sel_ctr:i64 = call @objc::sel_registerName(%s_ctr)
+    call.void @objc::objc_msg_void0(%win, %sel_ctr)
+
+    %s_ord:i64 = str.ptr @sel_order_front
+    %sel_ord:i64 = call @objc::sel_registerName(%s_ord)
+    call.void @objc::objc_msg_void1(%win, %sel_ord, %z)
+
+    %s_act:i64 = str.ptr @sel_activate
+    %sel_act:i64 = call @objc::sel_registerName(%s_act)
+    call.void @msg_void_bool(%app, %sel_act, %tbool)
+
+    %s_run:i64 = str.ptr @sel_run
+    %sel_run:i64 = call @objc::sel_registerName(%s_run)
+    call.void @objc::objc_msg_void0(%app, %sel_run)
+
+    call.void @release_metal_engine(%st)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+
+  block @fail_exit
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %one
+end

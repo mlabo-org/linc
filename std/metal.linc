@@ -1,0 +1,192 @@
+module std_metal
+
+import "std/objc.linc" as objc
+
+# Exact Apple Silicon ARM64 `MTLSize` (24 bytes, >16B non-HFA -> passed by pointer in GPR)
+pub struct @MTLSize
+  width:i64
+  height:i64
+  depth:i64
+end
+
+const @mtl_sel_name:str = "name"
+const @mtl_sel_new_queue:str = "newCommandQueue"
+const @mtl_sel_new_lib_src:str = "newLibraryWithSource:options:error:"
+const @mtl_sel_new_fn:str = "newFunctionWithName:"
+const @mtl_sel_new_pso:str = "newComputePipelineStateWithFunction:error:"
+const @mtl_sel_new_buf:str = "newBufferWithLength:options:"
+const @mtl_sel_contents:str = "contents"
+const @mtl_sel_cmd_buf:str = "commandBuffer"
+const @mtl_sel_compute_enc:str = "computeCommandEncoder"
+const @mtl_sel_set_pso:str = "setComputePipelineState:"
+const @mtl_sel_set_buf:str = "setBuffer:offset:atIndex:"
+const @mtl_sel_dispatch_threads:str = "dispatchThreads:threadsPerThreadgroup:"
+const @mtl_sel_end_enc:str = "endEncoding"
+const @mtl_sel_commit:str = "commit"
+const @mtl_sel_wait_done:str = "waitUntilCompleted"
+const @mtl_sel_next_drawable:str = "nextDrawable"
+const @mtl_sel_texture:str = "texture"
+const @mtl_sel_present_drawable:str = "presentDrawable:"
+
+pub extern "/System/Library/Frameworks/Metal.framework/Versions/A/Metal" fn @MTLCreateSystemDefaultDevice() -> i64 as "_MTLCreateSystemDefaultDevice"
+
+pub fn @mtl_size_set(%s:i64, %w:i64, %h:i64, %d:i64) -> void eff[io]
+  block @entry
+    field.store @MTLSize.width %s %w
+    field.store @MTLSize.height %s %h
+    field.store @MTLSize.depth %s %d
+    ret.void
+end
+
+pub fn @mtl_device_name_utf8(%dev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_name
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ns:i64 = call @objc::objc_msg0(%dev, %sel)
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns)
+    ret.i64 %u8
+end
+
+pub fn @mtl_new_queue(%dev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_new_queue
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %q:i64 = call @objc::objc_msg0(%dev, %sel)
+    ret.i64 %q
+end
+
+pub fn @mtl_new_shared_buffer(%dev:i64, %byte_len:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_new_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %opts:i64 = const.i64 0
+    %buf:i64 = call @objc::objc_msg2(%dev, %sel, %byte_len, %opts)
+    ret.i64 %buf
+end
+
+pub fn @mtl_buffer_contents(%buf:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_contents
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ptr:i64 = call @objc::objc_msg0(%buf, %sel)
+    ret.i64 %ptr
+end
+
+pub fn @mtl_compile_pso(%dev:i64, %msl_cstr:i64, %fn_cstr:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %ns_src:i64 = call @objc::objc_nsstring(%msl_cstr)
+    %sn_lib:i64 = str.ptr @mtl_sel_new_lib_src
+    %sel_lib:i64 = call @objc::sel_registerName(%sn_lib)
+    %lib:i64 = call @objc::objc_msg3(%dev, %sel_lib, %ns_src, %z, %err_out_ptr)
+    %lib_ok:bool = ne.i64 %lib %z
+    cbr %lib_ok @make_fn @fail
+  block @make_fn
+    %ns_fn:i64 = call @objc::objc_nsstring(%fn_cstr)
+    %sn_fn:i64 = str.ptr @mtl_sel_new_fn
+    %sel_fn:i64 = call @objc::sel_registerName(%sn_fn)
+    %mfn:i64 = call @objc::objc_msg1(%lib, %sel_fn, %ns_fn)
+    %fn_ok:bool = ne.i64 %mfn %z
+    cbr %fn_ok @make_pso @fail_lib(%lib)
+  block @make_pso
+    %sn_pso:i64 = str.ptr @mtl_sel_new_pso
+    %sel_pso:i64 = call @objc::sel_registerName(%sn_pso)
+    %pso:i64 = call @objc::objc_msg2(%dev, %sel_pso, %mfn, %err_out_ptr)
+    call.void @objc::objc_release(%mfn)
+    call.void @objc::objc_release(%lib)
+    ret.i64 %pso
+  block @fail_lib(%l:i64)
+    call.void @objc::objc_release(%l)
+    ret.i64 %z
+  block @fail
+    ret.i64 %z
+end
+
+pub fn @mtl_command_buffer(%queue:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_cmd_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %cb:i64 = call @objc::objc_msg0(%queue, %sel)
+    ret.i64 %cb
+end
+
+pub fn @mtl_compute_encoder(%cb:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_compute_enc
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %enc:i64 = call @objc::objc_msg0(%cb, %sel)
+    ret.i64 %enc
+end
+
+pub fn @mtl_set_pso(%enc:i64, %pso:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_set_pso
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%enc, %sel, %pso)
+    ret.void
+end
+
+pub fn @mtl_set_buffer(%enc:i64, %buf:i64, %offset:i64, %index:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_set_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void3(%enc, %sel, %buf, %offset, %index)
+    ret.void
+end
+
+pub fn @mtl_dispatch_threads(%enc:i64, %grid_ptr:i64, %tg_ptr:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_dispatch_threads
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%enc, %sel, %grid_ptr, %tg_ptr)
+    ret.void
+end
+
+pub fn @mtl_end_encoding(%enc:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_end_enc
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%enc, %sel)
+    ret.void
+end
+
+pub fn @mtl_commit(%cb:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_commit
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%cb, %sel)
+    ret.void
+end
+
+pub fn @mtl_wait_completed(%cb:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_wait_done
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%cb, %sel)
+    ret.void
+end
+
+pub fn @mtl_layer_next_drawable(%layer:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_next_drawable
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %dr:i64 = call @objc::objc_msg0(%layer, %sel)
+    ret.i64 %dr
+end
+
+pub fn @mtl_drawable_texture(%drawable:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_texture
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %tex:i64 = call @objc::objc_msg0(%drawable, %sel)
+    ret.i64 %tex
+end
+
+pub fn @mtl_cmd_present_drawable(%cmd:i64, %drawable:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_present_drawable
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%cmd, %sel, %drawable)
+    ret.void
+end

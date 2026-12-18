@@ -1,0 +1,103 @@
+module wave_chaos
+
+const @s_name:str = "ORBITAL PULSE v3"
+const @s_color:str = "#34d399"
+
+fn @sine_approx(%phase:i64) -> i64 eff[pure]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c2:i64 = const.i64 2
+    %c7:i64 = const.i64 7
+    %c127:i64 = const.i64 127
+    %c128:i64 = const.i64 128
+    %c255:i64 = const.i64 255
+    %c256:i64 = const.i64 256
+    %m:i64 = and.i64 %phase %c255
+    %first:bool = lt.i64 %m %c128
+    %mirror:i64 = sub.i64 %c255 %m
+    %u:i64 = select.i64 %first %m %mirror
+    %u2:i64 = mul.i64 %u %c2
+    %t:i64 = sub.i64 %u2 %c127
+    %neg:bool = lt.i64 %t %c0
+    %nt:i64 = neg.i64 %t
+    %at:i64 = select.i64 %neg %nt %t
+    %curve:i64 = sub.i64 %c256 %at
+    %prod:i64 = mul.i64 %t %curve
+    %s:i64 = shr.i64 %prod %c7
+    ret.i64 %s
+end
+
+fn @clamp_sample(%v:i64) -> i64 eff[pure]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c1000:i64 = const.i64 1000
+    %lo:bool = lt.i64 %v %c0
+    %v1:i64 = select.i64 %lo %c0 %v
+    %hi:bool = gt.i64 %v1 %c1000
+    %v2:i64 = select.i64 %hi %c1000 %v1
+    ret.i64 %v2
+end
+
+pub fn @plugin_name() -> i64 eff[io]
+  block @entry
+    %p:i64 = str.ptr @s_name
+    ret.i64 %p
+end
+
+pub fn @plugin_color() -> i64 eff[io]
+  block @entry
+    %p:i64 = str.ptr @s_color
+    ret.i64 %p
+end
+
+pub fn @plugin_sample(%i:i64, %tick:i64) -> i64 eff[pure]
+  post ge.i64 %ret 0
+  post le.i64 %ret 1000
+  block @entry
+    %m63:i64 = const.i64 63
+    %m65535:i64 = const.i64 65535
+    %im:i64 = and.i64 %i %m63
+    %tm:i64 = and.i64 %tick %m65535
+    %c0:i64 = const.i64 0
+    %c2:i64 = const.i64 2
+    %c3:i64 = const.i64 3
+    %c4:i64 = const.i64 4
+    %c5:i64 = const.i64 5
+    %c8:i64 = const.i64 8
+    %c11:i64 = const.i64 11
+    %c28:i64 = const.i64 28
+    %c500:i64 = const.i64 500
+    %i4:i64 = mul.i64 %im %c4
+    %t2:i64 = mul.i64 %tm %c2
+    %ep1:i64 = sub.i64 %i4 %t2
+    %i8:i64 = mul.i64 %im %c8
+    %ep2:i64 = add.i64 %i8 %tm
+    %e1:i64 = call @sine_approx(%ep1)
+    %e2:i64 = call @sine_approx(%ep2)
+    %e1w:i64 = mul.i64 %e1 %c3
+    %e2w:i64 = mul.i64 %e2 %c2
+    %esum:i64 = add.i64 %e1w %e2w
+    %eneg:bool = lt.i64 %esum %c0
+    %enesum:i64 = neg.i64 %esum
+    %eabs:i64 = select.i64 %eneg %enesum %esum
+    %env:i64 = shr.i64 %eabs %c2
+    %t3:i64 = mul.i64 %tm %c3
+    %fmp:i64 = add.i64 %i4 %t3
+    %fms:i64 = call @sine_approx(%fmp)
+    %fm:i64 = shr.i64 %fms %c2
+    %i28:i64 = mul.i64 %im %c28
+    %t11:i64 = mul.i64 %tm %c11
+    %cp0:i64 = add.i64 %i28 %t11
+    %cp:i64 = add.i64 %cp0 %fm
+    %car:i64 = call @sine_approx(%cp)
+    %ce:i64 = mul.i64 %car %env
+    %ce5:i64 = mul.i64 %ce %c5
+    %mod:i64 = shr.i64 %ce5 %c8
+    %dp:i64 = add.i64 %i4 %tm
+    %ds:i64 = call @sine_approx(%dp)
+    %drift:i64 = shr.i64 %ds %c2
+    %total:i64 = add.i64 %mod %drift
+    %raw:i64 = add.i64 %c500 %total
+    %out:i64 = call @clamp_sample(%raw)
+    ret.i64 %out
+end

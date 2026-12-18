@@ -1,0 +1,201 @@
+# linc
+
+[English](README.md)
+
+**Apple Silicon macOS (`arm64-apple-darwin`) 向けに Mach-O 実行ファイル・`.dylib` 共有ライブラリ・`.app` バンドルを直接出力する、ゼロ依存・LLM 向けフラット SSA コンパイラ。**
+
+> [!WARNING]
+> **実験的・未監査のコンパイラ**: `linc` は設計検証および個人開発向けの実験プロジェクトです。既定でメモリ安全ではなく、形式検証もセキュリティ監査も受けていません。信頼できない入力の処理や、本番環境のセキュリティ境界には使用しないでください。
+
+<p align="center">
+  <img src="docs/linc-cockpit-demo.gif" alt="LincCockpit 純 linc 製 .dylib プラグインのライブホットスワップ実演" width="860" />
+  <br />
+  <sub><em>LincCockpit</em> — 純 <code>linc</code> 製 macOS アプリ（<code>WKWebView</code> ＋ SQLite ＋ <code>Contents/Frameworks/</code> 内の純 <code>linc</code> 製 <code>.dylib</code> プラグイン 3 本を <code>dlclose → dlopen</code> でライブ差し替え）。</sub>
+</p>
+
+---
+
+## なぜ `linc` を作ったのか
+
+既存のプログラミング言語やコンパイラ基盤の多くは、「人間が書く・人間が読む（ネストした式、暗黙の型推論、人間によるコードレビュー）」と巨大な汎用バックエンド（LLVM）を前提に設計されています。しかしコードの書き手が LLM に移ると、詰まりどころが反転します。曖昧な構文や遅いビルド確認ループは生成精度を落とし、人間による全行レビューも破綻します。
+
+`linc` はこの前提に対して、意図的に極端な設計点を試すコンパイラです。
+
+1. **フラット SSA をそのままソース言語にする** — 1 行 1 命令、式のネストなし、双方向型推論なし、可変ローカル変数の代わりに明示的なブロック引数、そして `eff[pure]` / `eff[io]` の明示的な副作用注釈。人間向けの高級言語ではなく、LLM が直接書くためのテキスト形式 SSA 言語として割り切っています。
+2. **外部依存ゼロの Rust から ARM64 Mach-O を直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。
+3. **機械処理しやすい高速フィードバック** — `linc check --json` は静的な SSA・型・副作用検査、埋め込み `test` の実行、`pre`/`post` 契約に対する軽量な境界値反例探索を行い、構造化 JSON 診断（`code` / `file` / `line` / `fix_hint` / `counterexample`）を返します。`linc verify` は指定入力に対する参照 VM と直接出力した ARM64 ネイティブ実行ファイルの出力一致を検証します。
+4. **エコシステムを作り直さず macOS ネイティブ基盤へ直結** — Darwin ARM64 の C / Objective-C ABI（`f32`/`f64`/NEON `v128`、狭幅 C 整数、可変長引数 `...`、HFA / GPR / `x8` 構造体値渡し・返却、`extern static`、`extern weak`）に対応しており、純 `.linc` モジュールから AppKit・Metal・WebKit・SQLite3・Security/Keychain・GCD・POSIX を直接呼び出せます。
+
+### 意図的な非目標（やらないこと）
+
+- **形式証明システムではない**: `pre`/`post` 契約は参照 VM での軽量な境界値反例探索と、任意の `--debug-checks` 実行時トラップで検査します。SMT ソルバや数学的な健全性証明ではありません。`linc verify` も実行した入力での出力一致を確認するものであり、全入力での同値性証明ではありません。
+- **メモリ安全な Rust の置き換えではない**: C / ObjC ABI 連携や LLM の生成しやすさを優先し、所有権・借用チェッカを持たず生の線形メモリ（`mem.alloc` / `i64` ポインタ）を扱います（エントリブロック専用の `stack.alloc` は参照 VM でダングリング参照を検出します）。
+- **LLM 生成精度の大規模定量ベンチは未実施**: コンパイラ・標準ライブラリ・macOS 実動アプリはエンドツーエンドで動作しますが、「同じ仕様を LLM に書かせたとき `linc` が Rust / C よりどれだけバグを減らせるか」の対照実験は今後の課題です。
+
+---
+
+## `.linc` の雰囲気
+
+```linc
+module bad_contract_demo
+
+# Deliberately missing `pre gt.i64 %den 0` (allows div-by-zero and negative results violating `post ge.i64 %ret 0`)
+fn @safe_ratio(%num:i64, %den:i64) -> i64 eff[pure]
+  pre ge.i64 %num 0
+  post ge.i64 %ret 0
+  block @entry
+    %q:i64 = div.i64 %num %den
+    ret.i64 %q
+end
+```
+
+`./bin/linc check examples/bad_contract.linc --json` を実行すると非ゼロ終了し、最小反例付きの JSON 診断（`@safe_ratio(0, 0)` の `E_CONTRACT_COUNTEREXAMPLE`）を即座に返します。文法・命令一覧・`linc.toml` スキーマは [`docs/LANGUAGE.md`](docs/LANGUAGE.md)、ループ・再帰・契約・埋め込みテストを含む完全な例は [`examples/fibonacci_recursion.linc`](examples/fibonacci_recursion.linc) を参照してください。
+
+---
+
+## 現在動作しているもの
+
+- **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 3.9 万行）**:
+  `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
+- **19 本の階層化標準ライブラリ（`std/*.linc`）**:
+  - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
+  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+- **実動ショーケースアプリ（`examples/apps/`）**:
+  - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`
+  - `linc_cockpit` — ハイブリッド `WKWebView`（日英切替・ライト/ダーク対応 UI）＋ `Contents/Frameworks/` 内の純 `linc` 製 `.dylib` プラグイン 3 本を `@rpath` でライブ差し替え
+  - `linc_metal_gpu` / `linc_metal_window` — Apple Silicon Metal コンピュートシェーダと 60fps ゼロコピー `MTLBuffer` -> `CGImageCreate` 描画
+  - `linc_live_studio` — 4 コア ロックフリー `pthread` ＋ ARMv8.1 LSE アトミック 3D レイトレーサ（AppKit 操作付き）
+  - `linc_kv_httpd` — `/usr/lib/libsqlite3.dylib` 連携のマルチスレッド ループバック HTTP/1.1 サーバ
+  - `linc_webview_demo` — ネイティブ `WKWebView` ＋ `WKScriptMessageHandler` 連携デモ
+
+---
+
+## ショーケースギャラリー
+
+以下のウィンドウはすべて、`clang`・`ld`・LLVM に一切依存せず `linc` から直接生成された Apple Silicon macOS ネイティブバイナリです。
+
+| `LincCockpit`（JA UI — `WKWebView` ＋ `.dylib` 差し替え ＋ SQLite） | `LincMetalWindow`（60fps Metal GPU レイマーチ描画） |
+|---|---|
+| ![LincCockpit JA](docs/linc-cockpit-ja.png) | ![LincMetalWindow](docs/linc-metal-window.png) |
+
+| `LincLiveStudio`（4 コア `pthread` ＋ ARMv8.1 LSE アトミック レイトレーサ） | `LincWebViewDemo`（ネイティブ `WKWebView` ＋ `WKScriptMessageHandler`） |
+|---|---|
+| ![LincLiveStudio](docs/linc-live-studio.png) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
+
+### `linc` で構築した外部プロトタイプ
+
+![LincBrowser out-of-tree prototype](docs/linc-browser.png)
+
+> *注*: 上記 `LincBrowser` は `linc`（`std/appkit` + `std/webkit`）で構築した **外部プロトタイプ（out-of-tree prototype）** であり、ソースコードは本リポジトリの `examples/apps/` には同梱されていません。
+
+---
+
+## 記録済みベンチマーク（勝ちも負けも併記）
+
+以下は開発時に **Apple M1 Max** 上で測定した記録値です（`rustc -C opt-level=3 -C target-cpu=native` との `n=10` 交互実行、標準出力・ピクセルハッシュの SHA-256 一致確認済み。詳細は [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)）。
+
+| ワークロード | `linc` | `rustc -O3 -C target-cpu=native` | 備考 |
+|---|---|---|---|
+| `logscan_simd`（128 MiB NEON ログ走査） | **19.20 ms** (6.51 GiB/s) | 20.08 ms (6.22 GiB/s) | `ldp q` 使用の 64B 展開 NEON ループ。バイナリ 16.7 KiB 対 492 KiB、ビルド約 21 ms 対 182 ms |
+| `json_guard`（32 MiB 3 パターン JSONL 検査） | **9.14 ms** (3.42 GiB/s) | 9.91 ms (3.15 GiB/s) | ビルド 19.5 ms 対 226.4 ms、バイナリ 16.7 KiB 対 495 KiB |
+| `raymarch_rgba`（640x480 `f64`+`fma`） | **15.03 ms** | 14.96 ms | 同等（0.995x）。ビルド 26.8 ms 対 157.5 ms |
+| `linc_live_studio`（4 コア 3D レイトレ 12 フレーム） | 12.64 ms | **10.20 ms** | **`linc` が遅い**（約 1.24x）。ループ跨ぎの FP 最適化不足および自動ベクトル化なしによる差 |
+
+※上記は単一マシン上の開発時点の記録であり、すべてのワークロードで同じ比率を保証するものではありません。
+
+---
+
+## 動作要件
+
+- **プラットフォーム**: Apple Silicon Mac（`arm64-apple-darwin`、macOS 14.0 以上推奨。macOS 27.2.1 / arm64 で動作確認済み）
+- **Rust ツールチェーン**: **Rust 1.85+**（`edition = "2024"` 対応の `rustc` / `cargo`。`rustc 1.99.1` / `cargo 1.99.1` で確認済み）
+- **署名ツール**: `/usr/bin/codesign`（macOS 標準搭載。ローカル実行用のアドホック署名 `codesign -s -` に使用）
+- **不要なもの**: Xcode、`clang`、`gcc`、`ld`、LLVM、`lldb`、外部 Cargo クレート
+
+環境確認コマンド:
+
+```bash
+uname -m          # arm64 であること
+rustc --version
+cargo --version
+which codesign    # /usr/bin/codesign であること
+```
+
+---
+
+## クイックスタート
+
+```bash
+# 1. コンパイラ単体テスト＋実機 macOS ネイティブテストを実行
+cargo test
+
+# 2. リリースビルドして ./bin/linc へ配置
+cargo build --release
+mkdir -p bin && cp target/release/linc bin/linc.tmp && mv bin/linc.tmp bin/linc
+
+# 3. 参照 VM と直接出力した ARM64 Mach-O 実行ファイルの出力一致を検証
+./bin/linc verify examples/mandelbrot.linc -o examples/mandelbrot
+./examples/mandelbrot
+
+./bin/linc verify examples/fibonacci_recursion.linc
+./bin/linc verify examples/primes_and_collatz.linc
+
+# 4. 契約違反の JSON 反例診断を確認（非ゼロ終了）
+./bin/linc check examples/bad_contract.linc --json
+
+# 5. 直接出力された ARM64 命令を逆アセンブル表示
+./bin/linc disasm examples/fibonacci_recursion.linc | head -n 40
+
+# 6. macOS GUI .app バンドル（AppKit + Retina Metal）をビルド＆スモークテスト
+./bin/linc bundle examples/apps/linc_v1_showcase --release -o /tmp/LincV1Showcase.app
+/tmp/LincV1Showcase.app/Contents/MacOS/linc-v1-showcase --smoke
+# 任意: GUI ウィンドウを起動
+open /tmp/LincV1Showcase.app
+
+# 7. LincCockpit（WKWebView + 純 linc 製 .dylib プラグイン 3 本）をビルド
+./examples/apps/linc_cockpit/build_cockpit.sh /tmp/LincCockpit.app
+open /tmp/LincCockpit.app
+```
+
+---
+
+## CLI サブコマンド一覧
+
+`<target>` には `.linc` ファイル、`linc.toml`、または `linc.toml` を含むディレクトリを指定できます。
+
+| コマンド | 説明 |
+|---|---|
+| `linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査、`--cache` は任意の `.linc-cache/` を有効化。 |
+| `linc canon <file.linc>` | べき等な正規フォーマッタ。整形結果を `stdout` へ出力し `#` コメントを除去します（入力ファイルへ直接リダイレクトしないでください）。 |
+| `linc run <target> [--stdin <path>] [-- <args...>]` | 決定論的な参照 VM で `@main` を実行。 |
+| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign -s -` でアドホック署名。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |
+| `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | 参照 VM と直接出力した ARM64 ネイティブバイナリの `stdout`・`stderr`・終了コードの完全一致を検証。 |
+| `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | 出力された ARM64 命令ワードとニーモニックを表示。 |
+| `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | `Info.plist`・`Contents/Resources/`・`Contents/Frameworks/`・自動 `@executable_path/../Frameworks` `LC_RPATH` 付きで macOS `.app` バンドルを構築し、内側から外側へ署名。 |
+
+---
+
+## 既知の制限・プラットフォームおよびプライバシー上の注意
+
+- **組み込みランタイムの直接 Darwin syscall**: [`src/arm64/runtime.rs`](src/arm64/runtime.rs) の組み込み `io.*`・`mem.alloc`/`mem.free`・`os.*`・パニック終了ヘルパーは ARM64 の `svc #0x80` を直接発行しています（`exit`, `read`, `write`, `open`, `close`, `lseek`, `mmap`, `munmap`）。Apple は `libSystem.B.dylib` 経由の ABI のみを保証しているため、将来の macOS メジャーアップデートで影響を受ける可能性がある既知の制限です（`extern fn` 経由の FFI 呼び出しは `LC_DYLD_CHAINED_FIXUPS` で `libSystem` / 各フレームワークへ動的リンクします）。
+- **Apple Silicon macOS 専用**: `arm64-apple-darwin` のみ対象です。x86-64・Linux・Windows には対応していません。
+- **アドホック署名のみ**: 出力バイナリおよび `.app` バンドルはローカル実行向けの `/usr/bin/codesign -s -` 署名のみ行います。Developer ID 署名や Apple 公証（notarization）は対象外です。
+- **DWARF / LLDB デバッグ情報なし**: `--debug-checks` は DWARF / dSYM を生成する代わりに、`__TEXT` 内に PIE 対応の PC→`file:line` テーブルを埋め込み、トラップ時に `x29` フレームの JSON バックトレースを `stderr` へ出力します。
+- **ショーケースアプリの UI 言語**: `linc_cockpit` は日本語/英語およびライト/ダーク切替 UI を備えています。簡易 AppKit デモ（`linc_v1_showcase`、`linc_live_studio`、`linc_metal_window`、`linc_webview_demo`）のラベルは最小限の英語表記です。
+- **データ・キャッシュ・通信の挙動**: `linc` コンパイラ自体は一切ネットワーク通信を行わず、指定された出力先以外には書き込みません（`--cache` 指定時のみ `.linc-cache/` を作成）。`std/http` や `std/security` などの標準モジュールは、ユーザープログラムから明示的に呼ばれたときのみ macOS のネットワークや Keychain API を呼び出します。
+
+---
+
+## ドキュメント
+
+- [`docs/LANGUAGE.md`](docs/LANGUAGE.md) — フラット SSA 言語・命令セット・ABI・`linc.toml` リファレンス
+- [`docs/ARCHITECTURE_V1.md`](docs/ARCHITECTURE_V1.md) — 複数モジュール設計・責務境界・Darwin ARM64 ABI 仕様
+- [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md) — フェーズ別の開発履歴とベンチマーク記録
+- [`AGENTS.md`](AGENTS.md) — AI コーディングエージェント向けの作業規約・検証手順
+
+---
+
+## ライセンス
+
+MIT License — 詳細は [`LICENSE`](LICENSE) を参照してください。

@@ -1,0 +1,71 @@
+module macos_objc_demo
+
+const @msg_text:str = "Zero-clang ARM64 Mach-O calling Foundation NSString!"
+const @cls_nsstring:str = "NSString"
+const @sel_str_utf8:str = "stringWithUTF8String:"
+const @sel_upper:str = "uppercaseString"
+const @sel_len:str = "length"
+const @sel_utf8:str = "UTF8String"
+const @lbl_orig:str = "orig  : "
+const @lbl_up:str = "upper : "
+const @lbl_len:str = "bytes : "
+const @lbl_cos:str = "cos(0)*1000 = "
+
+extern "/usr/lib/libSystem.B.dylib" fn @cos(%x:f64) -> f64
+extern "/usr/lib/libobjc.A.dylib" fn @objc_getClass(%name:i64) -> i64
+extern "/usr/lib/libobjc.A.dylib" fn @sel_registerName(%name:i64) -> i64
+extern "/usr/lib/libobjc.A.dylib" fn @msg_id(%obj:i64, %sel:i64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_id_ptr(%obj:i64, %sel:i64, %arg:i64) -> i64 as "_objc_msgSend"
+extern "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" fn @NSStringFromSelector(%sel:i64) -> i64
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %sel_s_p:i64 = str.ptr @sel_str_utf8
+    %sel_s:i64 = call @sel_registerName(%sel_s_p)
+    %sel_up_p:i64 = str.ptr @sel_upper
+    %sel_up:i64 = call @sel_registerName(%sel_up_p)
+    %sel_l_p:i64 = str.ptr @sel_len
+    %sel_l:i64 = call @sel_registerName(%sel_l_p)
+    %sel_u_p:i64 = str.ptr @sel_utf8
+    %sel_u:i64 = call @sel_registerName(%sel_u_p)
+
+    # Link & initialize Foundation.framework
+    %dummy:i64 = call @NSStringFromSelector(%sel_l)
+    %dummy_len:i64 = call @msg_id(%dummy, %sel_l)
+
+    %cls_p:i64 = str.ptr @cls_nsstring
+    %cls:i64 = call @objc_getClass(%cls_p)
+    %raw_p:i64 = str.ptr @msg_text
+    %ns:i64 = call @msg_id_ptr(%cls, %sel_s, %raw_p)
+    %ns_up:i64 = call @msg_id(%ns, %sel_up)
+    %up_len:i64 = call @msg_id(%ns_up, %sel_l)
+    %up_utf8:i64 = call @msg_id(%ns_up, %sel_u)
+
+    %z_f:f64 = const.f64 0.0
+    %c0_f:f64 = call @cos(%z_f)
+    %s1000:f64 = const.f64 1000.0
+    %c1000_f:f64 = mul.f64 %c0_f %s1000
+    %c1000_i:i64 = f64.to_i64 %c1000_f
+
+    io.write_str @lbl_orig
+    io.write_str @msg_text
+    io.write_nl
+
+    io.write_str @lbl_up
+    io.write_buf %up_utf8 %up_len
+    io.write_nl
+
+    io.write_str @lbl_len
+    io.write_i64 %up_len
+    io.write_nl
+
+    io.write_str @lbl_cos
+    io.write_i64 %c1000_i
+    io.write_nl
+
+    %c0:i64 = const.i64 0
+    %ok:bool = gt.i64 %dummy_len %c0
+    %c1:i64 = const.i64 1
+    %rc:i64 = select.i64 %ok %c0 %c1
+    ret.i64 %rc
+end

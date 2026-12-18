@@ -1,0 +1,202 @@
+module std_json
+
+import "std/objc.linc" as objc
+
+# macOS `Foundation.framework` (`NSJSONSerialization`) bindings.
+# All internal ObjC class/selector strings and typed `_objc_msgSend` wrappers stay private.
+
+const @cls_nsdata:str = "NSData"
+const @cls_nsjson:str = "NSJSONSerialization"
+const @cls_nsstring:str = "NSString"
+
+const @sel_data_with_bytes:str = "dataWithBytes:length:"
+const @sel_json_obj_with_data:str = "JSONObjectWithData:options:error:"
+const @sel_data_with_json_obj:str = "dataWithJSONObject:options:error:"
+const @sel_is_valid_json:str = "isValidJSONObject:"
+const @sel_alloc:str = "alloc"
+const @sel_init_with_data_enc:str = "initWithData:encoding:"
+const @sel_autorelease:str = "autorelease"
+const @sel_object_for_key:str = "objectForKey:"
+const @sel_count:str = "count"
+const @sel_object_at_index:str = "objectAtIndex:"
+const @sel_description:str = "description"
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_bool1(%recv:i64, %sel:i64, %a0:i64) -> bool as "_objc_msgSend"
+
+fn @foundation_get_class(%name:i64) -> i64 eff[io]
+  block @entry
+    %cls:i64 = call @objc::objc_getClass(%name)
+    %z:i64 = const.i64 0
+    %is_nil:bool = eq.i64 %cls %z
+    cbr %is_nil @link_foundation @done(%cls)
+  block @link_foundation
+    %dummy:i64 = call @objc::NSStringFromSelector(%z)
+    %cls2:i64 = call @objc::objc_getClass(%name)
+    br @done(%cls2)
+  block @done(%res:i64)
+    ret.i64 %res
+end
+
+fn @clear_err_out(%err_out:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_nil:bool = eq.i64 %err_out %z
+    cbr %is_nil @done @store
+  block @store
+    mem.store.i64 %err_out %z %z
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @json_parse_utf8(%ptr:i64, %len:i64, %err_out:i64) -> i64 eff[io]
+  block @entry
+    call.void @clear_err_out(%err_out)
+    %z:i64 = const.i64 0
+    %cn_data:i64 = str.ptr @cls_nsdata
+    %c_data:i64 = call @foundation_get_class(%cn_data)
+    %c_data_nil:bool = eq.i64 %c_data %z
+    cbr %c_data_nil @ret_nil @make_data
+  block @make_data
+    %sn_dwb:i64 = str.ptr @sel_data_with_bytes
+    %sel_dwb:i64 = call @objc::sel_registerName(%sn_dwb)
+    %data:i64 = call @objc::objc_msg2(%c_data, %sel_dwb, %ptr, %len)
+    %data_nil:bool = eq.i64 %data %z
+    cbr %data_nil @ret_nil @parse
+  block @parse
+    %cn_json:i64 = str.ptr @cls_nsjson
+    %c_json:i64 = call @foundation_get_class(%cn_json)
+    %sn_parse:i64 = str.ptr @sel_json_obj_with_data
+    %sel_parse:i64 = call @objc::sel_registerName(%sn_parse)
+    %obj:i64 = call @objc::objc_msg3(%c_json, %sel_parse, %data, %z, %err_out)
+    ret.i64 %obj
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @json_stringify_utf8(%obj:i64, %pretty:bool, %err_out:i64) -> i64 eff[io]
+  block @entry
+    call.void @clear_err_out(%err_out)
+    %z:i64 = const.i64 0
+    %obj_nil:bool = eq.i64 %obj %z
+    cbr %obj_nil @ret_nil @check_valid
+  block @check_valid
+    %cn_json:i64 = str.ptr @cls_nsjson
+    %c_json:i64 = call @foundation_get_class(%cn_json)
+    %sn_valid:i64 = str.ptr @sel_is_valid_json
+    %sel_valid:i64 = call @objc::sel_registerName(%sn_valid)
+    %valid:bool = call @msg_bool1(%c_json, %sel_valid, %obj)
+    cbr %valid @encode @ret_nil
+  block @encode
+    %one:i64 = const.i64 1
+    %opts:i64 = select.i64 %pretty %one %z
+    %sn_dwj:i64 = str.ptr @sel_data_with_json_obj
+    %sel_dwj:i64 = call @objc::sel_registerName(%sn_dwj)
+    %data:i64 = call @objc::objc_msg3(%c_json, %sel_dwj, %obj, %opts, %err_out)
+    %data_nil:bool = eq.i64 %data %z
+    cbr %data_nil @ret_nil @to_nsstring
+  block @to_nsstring
+    %cn_str:i64 = str.ptr @cls_nsstring
+    %c_str:i64 = call @foundation_get_class(%cn_str)
+    %sn_alloc:i64 = str.ptr @sel_alloc
+    %sel_alloc:i64 = call @objc::sel_registerName(%sn_alloc)
+    %raw_str:i64 = call @objc::objc_msg0(%c_str, %sel_alloc)
+    %sn_init:i64 = str.ptr @sel_init_with_data_enc
+    %sel_init:i64 = call @objc::sel_registerName(%sn_init)
+    %utf8_enc:i64 = const.i64 4
+    %ns_str:i64 = call @objc::objc_msg2(%raw_str, %sel_init, %data, %utf8_enc)
+    %str_nil:bool = eq.i64 %ns_str %z
+    cbr %str_nil @ret_nil @to_utf8
+  block @to_utf8
+    %sn_ar:i64 = str.ptr @sel_autorelease
+    %sel_ar:i64 = call @objc::sel_registerName(%sn_ar)
+    %ns_ar:i64 = call @objc::objc_msg0(%ns_str, %sel_ar)
+    %cstr:i64 = call @objc::objc_nsstring_utf8(%ns_ar)
+    ret.i64 %cstr
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @json_dict_get_cstr(%dict:i64, %key_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %d_nil:bool = eq.i64 %dict %z
+    cbr %d_nil @ret_nil @check_key
+  block @check_key
+    %k_nil:bool = eq.i64 %key_cstr %z
+    cbr %k_nil @ret_nil @lookup
+  block @lookup
+    %ns_key:i64 = call @objc::objc_nsstring(%key_cstr)
+    %ns_nil:bool = eq.i64 %ns_key %z
+    cbr %ns_nil @ret_nil @call_get
+  block @call_get
+    %sn:i64 = str.ptr @sel_object_for_key
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %val:i64 = call @objc::objc_msg1(%dict, %sel, %ns_key)
+    ret.i64 %val
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @json_array_count(%arr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %a_nil:bool = eq.i64 %arr %z
+    cbr %a_nil @ret_zero @call_count
+  block @call_count
+    %sn:i64 = str.ptr @sel_count
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %n:i64 = call @objc::objc_msg0(%arr, %sel)
+    ret.i64 %n
+  block @ret_zero
+    ret.i64 %z
+end
+
+pub fn @json_array_get(%arr:i64, %idx:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %a_nil:bool = eq.i64 %arr %z
+    cbr %a_nil @ret_nil @call_get
+  block @call_get
+    %sn:i64 = str.ptr @sel_object_at_index
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %val:i64 = call @objc::objc_msg1(%arr, %sel, %idx)
+    ret.i64 %val
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @json_obj_to_utf8(%obj:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %o_nil:bool = eq.i64 %obj %z
+    cbr %o_nil @ret_nil @call_desc
+  block @call_desc
+    %sn:i64 = str.ptr @sel_description
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %desc:i64 = call @objc::objc_msg0(%obj, %sel)
+    %d_nil:bool = eq.i64 %desc %z
+    cbr %d_nil @ret_nil @to_utf8
+  block @to_utf8
+    %cstr:i64 = call @objc::objc_nsstring_utf8(%desc)
+    ret.i64 %cstr
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @json_is_valid(%obj:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %o_nil:bool = eq.i64 %obj %z
+    cbr %o_nil @ret_false @check
+  block @check
+    %cn_json:i64 = str.ptr @cls_nsjson
+    %c_json:i64 = call @foundation_get_class(%cn_json)
+    %sn_valid:i64 = str.ptr @sel_is_valid_json
+    %sel_valid:i64 = call @objc::sel_registerName(%sn_valid)
+    %ok:bool = call @msg_bool1(%c_json, %sel_valid, %obj)
+    ret.bool %ok
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end

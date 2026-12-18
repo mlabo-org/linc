@@ -1,0 +1,12 @@
+[package]
+name = "linc-live-studio"
+version = "0.1.0"
+entry = "main.linc"
+kind = "gui"
+min_macos = "14.0"
+
+[bundle]
+app_name = "LincLiveStudio"
+bundle_id = "org.mlabo.linc-live-studio"
+high_resolution = true
+menu_bar_only = false

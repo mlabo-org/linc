@@ -1,0 +1,308 @@
+module raymarch_rgba
+
+const @j1:str = "{\"width\":"
+const @j2:str = ",\"height\":"
+const @j3:str = ",\"hits\":"
+const @j4:str = ",\"rgba_fnv64\":"
+const @j5:str = "}\n"
+
+# Parse positive decimal integer from NUL-terminated C string (for optional CLI width arg).
+fn @parse_u64(%ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    br @loop(%z, %z)
+  block @loop(%i:i64, %acc:i64)
+    %ch:i64 = mem.load.u8 %ptr %i
+    %c48:i64 = const.i64 48
+    %c57:i64 = const.i64 57
+    %ge0:bool = ge.i64 %ch %c48
+    %le9:bool = le.i64 %ch %c57
+    %ok:bool = and.bool %ge0 %le9
+    cbr %ok @step @done(%acc)
+  block @step
+    %d:i64 = sub.i64 %ch %c48
+    %k10:i64 = const.i64 10
+    %acc10:i64 = mul.i64 %acc %k10
+    %nacc:i64 = add.i64 %acc10 %d
+    %k1:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %k1
+    br @loop(%ni, %nacc)
+  block @done(%res:i64)
+    ret.i64 %res
+end
+
+# Clamp f64 to [0.0, 1.0] (branchless fcmp + fcsel).
+fn @clamp01(%x:f64) -> f64 eff[pure]
+  block @entry
+    %z:f64 = const.f64 0.0
+    %one:f64 = const.f64 1.0
+    %lt0:bool = lt.f64 %x %z
+    %c1:f64 = select.f64 %lt0 %z %x
+    %gt1:bool = gt.f64 %c1 %one
+    %c2:f64 = select.f64 %gt1 %one %c1
+    ret.f64 %c2
+end
+
+# Pack (r, g, b) in [0.0, 1.0] into 0xAARRGGBB u32 pixel.
+fn @pack_rgba(%r:f64, %g:f64, %b:f64) -> i64 eff[pure]
+  block @entry
+    %cr:f64 = call @clamp01(%r)
+    %cg:f64 = call @clamp01(%g)
+    %cb:f64 = call @clamp01(%b)
+    %k255:f64 = const.f64 255.0
+    %fr:f64 = mul.f64 %cr %k255
+    %fg:f64 = mul.f64 %cg %k255
+    %fb:f64 = mul.f64 %cb %k255
+    %ir:i64 = f64.to_i64 %fr
+    %ig:i64 = f64.to_i64 %fg
+    %ib:i64 = f64.to_i64 %fb
+    %s16:i64 = const.i64 16
+    %s8:i64 = const.i64 8
+    %alpha:i64 = const.i64 4278190080
+    %rsh:i64 = shl.i64 %ir %s16
+    %gsh:i64 = shl.i64 %ig %s8
+    %p1:i64 = or.i64 %alpha %rsh
+    %p2:i64 = or.i64 %p1 %gsh
+    %px:i64 = or.i64 %p2 %ib
+    ret.i64 %px
+end
+
+# Shader callback A (invoked via fn.ptr + call.ptr): warm lit sphere material.
+fn @shade_sphere(%diff:f64, %spec:f64) -> i64 eff[pure]
+  block @entry
+    %amb_r:f64 = const.f64 0.12
+    %amb_g:f64 = const.f64 0.08
+    %amb_b:f64 = const.f64 0.14
+    %dr:f64 = const.f64 0.85
+    %dg:f64 = const.f64 0.42
+    %db:f64 = const.f64 0.25
+    %r0:f64 = fma.f64 %diff %dr %amb_r
+    %g0:f64 = fma.f64 %diff %dg %amb_g
+    %b0:f64 = fma.f64 %diff %db %amb_b
+    %r:f64 = add.f64 %r0 %spec
+    %g:f64 = add.f64 %g0 %spec
+    %b:f64 = add.f64 %b0 %spec
+    %px:i64 = call @pack_rgba(%r, %g, %b)
+    ret.i64 %px
+end
+
+# Shader callback B (invoked via fn.ptr + call.ptr): sky gradient background.
+fn @shade_sky(%vy:f64, %unused:f64) -> i64 eff[pure]
+  block @entry
+    %half:f64 = const.f64 0.5
+    %t:f64 = fma.f64 %vy %half %half
+    %k1:f64 = const.f64 1.0
+    %inv:f64 = sub.f64 %k1 %t
+    %r:f64 = fma.f64 %inv %half %t
+    %g_a:f64 = const.f64 0.65
+    %g_b:f64 = const.f64 0.25
+    %g:f64 = fma.f64 %inv %g_a %g_b
+    %b_a:f64 = const.f64 0.92
+    %b_b:f64 = const.f64 0.08
+    %b:f64 = fma.f64 %t %b_a %b_b
+    %px:i64 = call @pack_rgba(%r, %g, %b)
+    ret.i64 %px
+end
+
+# Scene SDF: sphere at (0, 0, 3.0) with radius 1.0.
+fn @scene_sdf(%px:f64, %py:f64, %pz:f64) -> f64 eff[pure]
+  block @entry
+    %cz:f64 = const.f64 3.0
+    %dz:f64 = sub.f64 %pz %cz
+    %xx:f64 = mul.f64 %px %px
+    %xy:f64 = fma.f64 %py %py %xx
+    %d2:f64 = fma.f64 %dz %dz %xy
+    %dist:f64 = sqrt.f64 %d2
+    %rad:f64 = const.f64 1.0
+    %sd:f64 = sub.f64 %dist %rad
+    ret.f64 %sd
+end
+
+# Raymarch single pixel, returns hit distance (>= 0.0) or -1.0 on miss.
+fn @march_ray(%dx:f64, %dy:f64, %dz:f64) -> f64 eff[pure]
+  block @entry
+    %t0:f64 = const.f64 0.0
+    %i0:i64 = const.i64 0
+    %max_steps:i64 = const.i64 48
+    %eps:f64 = const.f64 0.001
+    %max_t:f64 = const.f64 8.0
+    %k1:i64 = const.i64 1
+    %miss:f64 = const.f64 -1.0
+    br @loop(%i0, %t0)
+  block @loop(%i:i64, %t:f64)
+    %done:bool = ge.i64 %i %max_steps
+    cbr %done @ret_miss @step
+  block @step
+    %px:f64 = mul.f64 %dx %t
+    %py:f64 = mul.f64 %dy %t
+    %pz:f64 = mul.f64 %dz %t
+    %sd:f64 = call @scene_sdf(%px, %py, %pz)
+    %hit:bool = lt.f64 %sd %eps
+    cbr %hit @ret_hit(%t) @advance(%sd)
+  block @advance(%sd_a:f64)
+    %nt:f64 = add.f64 %t %sd_a
+    %far:bool = gt.f64 %nt %max_t
+    %ni:i64 = add.i64 %i %k1
+    cbr %far @ret_miss @loop(%ni, %nt)
+  block @ret_hit(%ht:f64)
+    ret.f64 %ht
+  block @ret_miss
+    ret.f64 %miss
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %ac:i64 = os.argc
+    %k2:i64 = const.i64 2
+    %has_arg:bool = ge.i64 %ac %k2
+    cbr %has_arg @parse_dim @default_dim
+  block @parse_dim
+    %k1a:i64 = const.i64 1
+    %ap:i64 = os.argv %k1a
+    %pw:i64 = call @parse_u64(%ap)
+    %k8:i64 = const.i64 8
+    %ok_w:bool = ge.i64 %pw %k8
+    %def_w:i64 = const.i64 64
+    %w_parsed:i64 = select.i64 %ok_w %pw %def_w
+    %k3a:i64 = const.i64 3
+    %k4a:i64 = const.i64 4
+    %h3:i64 = mul.i64 %w_parsed %k3a
+    %h_parsed:i64 = div.i64 %h3 %k4a
+    br @render(%w_parsed, %h_parsed)
+  block @default_dim
+    %w0:i64 = const.i64 64
+    %h0:i64 = const.i64 48
+    br @render(%w0, %h0)
+
+  block @render(%w:i64, %h:i64)
+    %npix:i64 = mul.i64 %w %h
+    %k4:i64 = const.i64 4
+    %fb_bytes:i64 = mul.i64 %npix %k4
+    %fb:i64 = mem.alloc %fb_bytes
+
+    # Shader dispatch table via fn.ptr (16 bytes for 2 function pointers)
+    %k16:i64 = const.i64 16
+    %vtab:i64 = mem.alloc %k16
+    %o0:i64 = const.i64 0
+    %o8:i64 = const.i64 8
+    %fp_sph:i64 = fn.ptr @shade_sphere
+    %fp_sky:i64 = fn.ptr @shade_sky
+    mem.store.i64 %vtab %o0 %fp_sph
+    mem.store.i64 %vtab %o8 %fp_sky
+
+    %fw:f64 = f64.from_i64 %w
+    %fh:f64 = f64.from_i64 %h
+    %aspect:f64 = div.f64 %fw %fh
+    %f2:f64 = const.f64 2.0
+    %f1:f64 = const.f64 1.0
+    %f0:f64 = const.f64 0.0
+    %fhalf:f64 = const.f64 0.5
+    %cz:f64 = const.f64 3.0
+    # Normalized light direction (0.5773502691896258, 0.5773502691896258, -0.5773502691896258)
+    %lx:f64 = const.f64 0.5773502691896258
+    %ly:f64 = const.f64 0.5773502691896258
+    %lz:f64 = const.f64 -0.5773502691896258
+    %k1:i64 = const.i64 1
+    br @row_loop(%o0, %o0)
+
+  block @row_loop(%y:i64, %hits:i64)
+    %ydone:bool = ge.i64 %y %h
+    cbr %ydone @hash_fb(%hits) @row_start
+  block @row_start
+    %fy:f64 = f64.from_i64 %y
+    %fy_c:f64 = add.f64 %fy %fhalf
+    %yn:f64 = div.f64 %fy_c %fh
+    %y2:f64 = mul.f64 %yn %f2
+    %vy:f64 = sub.f64 %f1 %y2
+    %row_off:i64 = mul.i64 %y %w
+    br @col_loop(%o0, %hits)
+
+  block @col_loop(%x:i64, %chits:i64)
+    %xdone:bool = ge.i64 %x %w
+    cbr %xdone @row_next(%chits) @col_body
+  block @col_body
+    %fx:f64 = f64.from_i64 %x
+    %fx_c:f64 = add.f64 %fx %fhalf
+    %xn:f64 = div.f64 %fx_c %fw
+    %x2:f64 = mul.f64 %xn %f2
+    %x1:f64 = sub.f64 %x2 %f1
+    %vx:f64 = mul.f64 %x1 %aspect
+    # Normalize ray direction (vx, vy, 1.0)
+    %r2a:f64 = fma.f64 %vx %vx %f1
+    %r2:f64 = fma.f64 %vy %vy %r2a
+    %rlen:f64 = sqrt.f64 %r2
+    %invl:f64 = div.f64 %f1 %rlen
+    %dx:f64 = mul.f64 %vx %invl
+    %dy:f64 = mul.f64 %vy %invl
+    %dz:f64 = mul.f64 %f1 %invl
+    %t:f64 = call @march_ray(%dx, %dy, %dz)
+    %is_hit:bool = ge.f64 %t %f0
+    cbr %is_hit @do_hit @do_miss
+
+  block @do_hit
+    %hx:f64 = mul.f64 %dx %t
+    %hy:f64 = mul.f64 %dy %t
+    %hz:f64 = mul.f64 %dz %t
+    %nz:f64 = sub.f64 %hz %cz
+    # Lambertian diffuse + simple Blinn-like spec via exact fma
+    %d0:f64 = mul.f64 %hx %lx
+    %d1:f64 = fma.f64 %hy %ly %d0
+    %dot:f64 = fma.f64 %nz %lz %d1
+    %diff:f64 = call @clamp01(%dot)
+    %sp2:f64 = mul.f64 %diff %diff
+    %sp4:f64 = mul.f64 %sp2 %sp2
+    %sp8:f64 = mul.f64 %sp4 %sp4
+    %sp_s:f64 = const.f64 0.6
+    %spec:f64 = mul.f64 %sp8 %sp_s
+    %fn_s:i64 = mem.load.i64 %vtab %o0
+    %px_h:i64 = call.ptr %fn_s(%diff, %spec)
+    %nh:i64 = add.i64 %chits %k1
+    br @store_px(%px_h, %nh)
+
+  block @do_miss
+    %fn_b:i64 = mem.load.i64 %vtab %o8
+    %px_m:i64 = call.ptr %fn_b(%vy, %f0)
+    br @store_px(%px_m, %chits)
+
+  block @store_px(%px:i64, %uhits:i64)
+    %pidx:i64 = add.i64 %row_off %x
+    %poff:i64 = mul.i64 %pidx %k4
+    mem.store.u32 %fb %poff %px
+    %nx:i64 = add.i64 %x %k1
+    br @col_loop(%nx, %uhits)
+
+  block @row_next(%rhits:i64)
+    %ny:i64 = add.i64 %y %k1
+    br @row_loop(%ny, %rhits)
+
+  block @hash_fb(%tot_hits:i64)
+    # Deterministic FNV-1a 64-bit checksum over all u32 RGBA pixels in framebuffer
+    %fnv_init:i64 = const.i64 -3750763034362895579
+    %fnv_prime:i64 = const.i64 1099511628211
+    br @hash_loop(%o0, %fnv_init)
+
+  block @hash_loop(%hi:i64, %hacc:i64)
+    %hdone:bool = ge.i64 %hi %npix
+    cbr %hdone @finish(%hacc) @hash_body
+  block @hash_body
+    %hoff:i64 = mul.i64 %hi %k4
+    %p32:i64 = mem.load.u32 %fb %hoff
+    %hxor:i64 = xor.i64 %hacc %p32
+    %hm:i64 = mul.i64 %hxor %fnv_prime
+    %nhi:i64 = add.i64 %hi %k1
+    br @hash_loop(%nhi, %hm)
+
+  block @finish(%fnv:i64)
+    mem.free %vtab %k16
+    mem.free %fb %fb_bytes
+    io.write_str @j1
+    io.write_i64 %w
+    io.write_str @j2
+    io.write_i64 %h
+    io.write_str @j3
+    io.write_i64 %tot_hits
+    io.write_str @j4
+    io.write_i64 %fnv
+    io.write_str @j5
+    ret.i64 %o0
+end

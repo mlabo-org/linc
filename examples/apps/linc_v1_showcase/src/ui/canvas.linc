@@ -1,0 +1,422 @@
+module ui_canvas
+
+import "std/objc.linc" as objc
+import "std/cg.linc" as cg
+import "std/appkit.linc" as app
+import "std/metal.linc" as mtl
+
+const @cls_canvas:str = "LincV1CanvasView"
+const @cls_delegate:str = "LincV1WindowDelegate"
+const @cls_nsobject:str = "NSObject"
+const @cls_nstimer:str = "NSTimer"
+const @cls_rpd:str = "MTLRenderPassDescriptor"
+const @sel_draw_rect:str = "drawRect:"
+const @sel_contents_scale:str = "contentsScale"
+const @sel_set_drawable_size:str = "setDrawableSize:"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_win_will_close:str = "windowWillClose:"
+const @sel_win_did_resize:str = "windowDidResize:"
+const @sel_on_tick:str = "onTick:"
+const @sel_sched_timer:str = "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"
+const @sel_rpd_new:str = "renderPassDescriptor"
+const @sel_color_atts:str = "colorAttachments"
+const @sel_obj_at_idx:str = "objectAtIndexedSubscript:"
+const @sel_set_texture:str = "setTexture:"
+const @sel_set_load_action:str = "setLoadAction:"
+const @sel_set_store_action:str = "setStoreAction:"
+const @sel_set_clear_color:str = "setClearColor:"
+const @sel_render_enc:str = "renderCommandEncoderWithDescriptor:"
+const @enc_void_obj:str = "v@:@"
+const @win_title:str = "linc v1 Showcase"
+const @app_name:str = "LincV1Showcase"
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_draw_rect(%obj:i64, %sel:i64, %dirty:val(@cg::CGRect)) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_set_size(%obj:i64, %sel:i64, %sz:val(@cg::CGSize)) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_set_clear(%obj:i64, %sel:i64, %r:f64, %g:f64, %b:f64, %a:f64) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_sched_timer(%cls:i64, %sel:i64, %interval:f64, %target:i64, %cb_sel:i64, %user_info:i64, %repeats:bool) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_get_f64(%obj:i64, %sel:i64) -> f64 as "_objc_msgSend"
+
+static @g_draw_count:bytes[8]
+static @g_draw_sum:bytes[8]
+static @g_app_ptr:bytes[8]
+static @g_win_ptr:bytes[8]
+static @g_view_ptr:bytes[8]
+static @g_layer_ptr:bytes[8]
+static @g_queue_ptr:bytes[8]
+static @g_tick:bytes[8]
+
+pub struct @CanvasHandle
+  app:i64
+  window:i64
+  view:i64
+  layer:i64
+  menu:i64
+  device:i64
+  display_id:i64
+  bounds_w:i64
+  bounds_h:i64
+  layer_scale_x10:i64
+end
+
+fn @on_draw_rect(%self:i64, %cmd:i64, %dirty:val(@cg::CGRect)) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %cp:i64 = static.ptr @g_draw_count
+    %cnt:i64 = mem.load.i64 %cp %z
+    %ncnt:i64 = add.i64 %cnt %c1
+    mem.store.i64 %cp %z %ncnt
+
+    %orig:i64 = field.ptr @cg::CGRect.origin %dirty
+    %sz:i64 = field.ptr @cg::CGRect.size %dirty
+    %x:f64 = field.load @cg::CGPoint.x %orig
+    %y:f64 = field.load @cg::CGPoint.y %orig
+    %w:f64 = field.load @cg::CGSize.width %sz
+    %h:f64 = field.load @cg::CGSize.height %sz
+    %s0:f64 = add.f64 %x %y
+    %s1:f64 = add.f64 %s0 %w
+    %s2:f64 = add.f64 %s1 %h
+    %k100:f64 = const.f64 100.0
+    %sc:f64 = mul.f64 %s2 %k100
+    %si:i64 = f64.to_i64 %sc
+    %sp:i64 = static.ptr @g_draw_sum
+    mem.store.i64 %sp %z %si
+    ret.void
+end
+
+pub fn @canvas_setup(%out:i64) -> i64 eff[io]
+  block @entry
+    %frame:i64 = stack.alloc.struct @cg::CGRect
+    %bnds:i64 = stack.alloc.struct @cg::CGRect
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+
+    %a:i64 = call @app::app_shared()
+    %an_p:i64 = str.ptr @app_name
+    %menu:i64 = call @app::app_setup_standard_menu(%a, %an_p)
+    %did:i64 = call @cg::CGMainDisplayID()
+
+    %wx:f64 = const.f64 100.0
+    %wy:f64 = const.f64 100.0
+    %ww:f64 = const.f64 640.0
+    %wh:f64 = const.f64 480.0
+    %style:i64 = const.i64 15
+    %wt_p:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%wx, %wy, %ww, %wh, %style, %wt_p)
+
+    %cn_p:i64 = str.ptr @cls_canvas
+    %imp:i64 = fn.ptr @on_draw_rect
+    %cls:i64 = call @app::app_register_custom_view_class(%cn_p, %imp, %z, %z)
+
+    %f0:f64 = const.f64 0.0
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %ww, %wh)
+    %view:i64 = call @app::app_view_create(%cls, %frame)
+    call.void @app::app_window_set_content_view(%win, %view)
+
+    call.sret @cg::CGRect %bnds @app::app_view_bounds(%view)
+    %bw_f:f64 = call @cg::cg_rect_width(%bnds)
+    %bh_f:f64 = call @cg::cg_rect_height(%bnds)
+    %bw:i64 = f64.to_i64 %bw_f
+    %bh:i64 = f64.to_i64 %bh_f
+
+    %dev:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %scale:f64 = const.f64 2.0
+    %layer:i64 = call @app::app_view_attach_metal_layer(%view, %dev, %scale)
+
+    %scs_p:i64 = str.ptr @sel_contents_scale
+    %sel_cs:i64 = call @objc::sel_registerName(%scs_p)
+    %lsc:f64 = call @msg_get_f64(%layer, %sel_cs)
+    %k10:f64 = const.f64 10.0
+    %lsc10_f:f64 = mul.f64 %lsc %k10
+    %lsc10:i64 = f64.to_i64 %lsc10_f
+
+    field.store @CanvasHandle.app %out %a
+    field.store @CanvasHandle.window %out %win
+    field.store @CanvasHandle.view %out %view
+    field.store @CanvasHandle.layer %out %layer
+    field.store @CanvasHandle.menu %out %menu
+    field.store @CanvasHandle.device %out %dev
+    field.store @CanvasHandle.display_id %out %did
+    field.store @CanvasHandle.bounds_w %out %bw
+    field.store @CanvasHandle.bounds_h %out %bh
+    field.store @CanvasHandle.layer_scale_x10 %out %lsc10
+
+    %ok_a:bool = ne.i64 %a %z
+    %ok_w:bool = ne.i64 %win %z
+    %ok_v:bool = ne.i64 %view %z
+    %ok_l:bool = ne.i64 %layer %z
+    %ok_m:bool = ne.i64 %menu %z
+    %ok_d:bool = ne.i64 %dev %z
+    %p0:bool = and.bool %ok_a %ok_w
+    %p1:bool = and.bool %ok_v %ok_l
+    %p2:bool = and.bool %ok_m %ok_d
+    %p3:bool = and.bool %p0 %p1
+    %all:bool = and.bool %p3 %p2
+    %rc:i64 = select.i64 %all %c1 %z
+    ret.i64 %rc
+end
+
+pub fn @canvas_trigger_draw_smoke(%h:i64) -> i64 eff[io]
+  block @entry
+    %dirty:i64 = stack.alloc.struct @cg::CGRect
+    %view:i64 = field.load @CanvasHandle.view %h
+    %dx:f64 = const.f64 10.5
+    %dy:f64 = const.f64 20.25
+    %dw:f64 = const.f64 300.0
+    %dh:f64 = const.f64 200.25
+    call.void @cg::cg_rect_set(%dirty, %dx, %dy, %dw, %dh)
+
+    %sd_p:i64 = str.ptr @sel_draw_rect
+    %sel_d:i64 = call @objc::sel_registerName(%sd_p)
+    call.void @msg_draw_rect(%view, %sel_d, %dirty)
+
+    %z:i64 = const.i64 0
+    %cp:i64 = static.ptr @g_draw_count
+    %sp:i64 = static.ptr @g_draw_sum
+    %cnt:i64 = mem.load.i64 %cp %z
+    %sum:i64 = mem.load.i64 %sp %z
+    %k1m:i64 = const.i64 1000000
+    %hi:i64 = mul.i64 %cnt %k1m
+    %packed:i64 = add.i64 %hi %sum
+    ret.i64 %packed
+end
+
+fn @tri_wave(%t:i64, %phase:i64, %period:i64) -> f64 eff[pure]
+  block @entry
+    %shifted:i64 = add.i64 %t %phase
+    %m:i64 = rem.i64 %shifted %period
+    %c2:i64 = const.i64 2
+    %half:i64 = div.i64 %period %c2
+    %lt_h:bool = lt.i64 %m %half
+    %inv:i64 = sub.i64 %period %m
+    %tri:i64 = select.i64 %lt_h %m %inv
+    %tf:f64 = f64.from_i64 %tri
+    %hf:f64 = f64.from_i64 %half
+    %norm:f64 = div.f64 %tf %hf
+    ret.f64 %norm
+end
+
+fn @render_metal_frame() -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %lp:i64 = static.ptr @g_layer_ptr
+    %qp:i64 = static.ptr @g_queue_ptr
+    %layer:i64 = mem.load.i64 %lp %z
+    %queue:i64 = mem.load.i64 %qp %z
+    %has_l:bool = ne.i64 %layer %z
+    %has_q:bool = ne.i64 %queue %z
+    %ready:bool = and.bool %has_l %has_q
+    cbr %ready @draw @done
+  block @draw
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %drawable:i64 = call @mtl::mtl_layer_next_drawable(%layer)
+    %has_d:bool = ne.i64 %drawable %z
+    cbr %has_d @encode @pop
+  block @encode
+    %tp:i64 = static.ptr @g_tick
+    %t:i64 = mem.load.i64 %tp %z
+    %c1:i64 = const.i64 1
+    %nt:i64 = add.i64 %t %c1
+    mem.store.i64 %tp %z %nt
+
+    %p240:i64 = const.i64 240
+    %p80:i64 = const.i64 80
+    %p160:i64 = const.i64 160
+    %wr:f64 = call @tri_wave(%t, %z, %p240)
+    %wg:f64 = call @tri_wave(%t, %p80, %p240)
+    %wb:f64 = call @tri_wave(%t, %p160, %p240)
+    %base_r:f64 = const.f64 0.12
+    %base_g:f64 = const.f64 0.18
+    %base_b:f64 = const.f64 0.30
+    %amp:f64 = const.f64 0.55
+    %r:f64 = fma.f64 %wr %amp %base_r
+    %g:f64 = fma.f64 %wg %amp %base_g
+    %b:f64 = fma.f64 %wb %amp %base_b
+    %a:f64 = const.f64 1.0
+
+    %tex:i64 = call @mtl::mtl_drawable_texture(%drawable)
+    %rpd_cp:i64 = str.ptr @cls_rpd
+    %rpd_c:i64 = call @objc::objc_getClass(%rpd_cp)
+    %rpd_sp:i64 = str.ptr @sel_rpd_new
+    %rpd_s:i64 = call @objc::sel_registerName(%rpd_sp)
+    %rpd:i64 = call @objc::objc_msg0(%rpd_c, %rpd_s)
+
+    %ca_sp:i64 = str.ptr @sel_color_atts
+    %ca_s:i64 = call @objc::sel_registerName(%ca_sp)
+    %cas:i64 = call @objc::objc_msg0(%rpd, %ca_s)
+    %oa_sp:i64 = str.ptr @sel_obj_at_idx
+    %oa_s:i64 = call @objc::sel_registerName(%oa_sp)
+    %att:i64 = call @objc::objc_msg1(%cas, %oa_s, %z)
+
+    %st_sp:i64 = str.ptr @sel_set_texture
+    %st_s:i64 = call @objc::sel_registerName(%st_sp)
+    call.void @objc::objc_msg_void1(%att, %st_s, %tex)
+
+    %sl_sp:i64 = str.ptr @sel_set_load_action
+    %sl_s:i64 = call @objc::sel_registerName(%sl_sp)
+    %clear_act:i64 = const.i64 2
+    call.void @objc::objc_msg_void1(%att, %sl_s, %clear_act)
+
+    %ss_sp:i64 = str.ptr @sel_set_store_action
+    %ss_s:i64 = call @objc::sel_registerName(%ss_sp)
+    call.void @objc::objc_msg_void1(%att, %ss_s, %c1)
+
+    %sc_sp:i64 = str.ptr @sel_set_clear_color
+    %sc_s:i64 = call @objc::sel_registerName(%sc_sp)
+    call.void @msg_set_clear(%att, %sc_s, %r, %g, %b, %a)
+
+    %cb:i64 = call @mtl::mtl_command_buffer(%queue)
+    %re_sp:i64 = str.ptr @sel_render_enc
+    %re_s:i64 = call @objc::sel_registerName(%re_sp)
+    %enc:i64 = call @objc::objc_msg1(%cb, %re_s, %rpd)
+    call.void @mtl::mtl_end_encoding(%enc)
+    call.void @mtl::mtl_cmd_present_drawable(%cb, %drawable)
+    call.void @mtl::mtl_commit(%cb)
+    br @pop
+  block @pop
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_window_will_close(%self:i64, %cmd:i64, %notif:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ap:i64 = static.ptr @g_app_ptr
+    %a:i64 = mem.load.i64 %ap %z
+    call.void @app::app_terminate(%a)
+    ret.void
+end
+
+fn @on_window_did_resize(%self:i64, %cmd:i64, %notif:i64) -> void eff[io]
+  block @entry
+    %bnds:i64 = stack.alloc.struct @cg::CGRect
+    %dsz:i64 = stack.alloc.struct @cg::CGSize
+    %z:i64 = const.i64 0
+    %lp:i64 = static.ptr @g_layer_ptr
+    %vp:i64 = static.ptr @g_view_ptr
+    %wp:i64 = static.ptr @g_win_ptr
+    %layer:i64 = mem.load.i64 %lp %z
+    %view:i64 = mem.load.i64 %vp %z
+    %win:i64 = mem.load.i64 %wp %z
+    %has_l:bool = ne.i64 %layer %z
+    %has_v:bool = ne.i64 %view %z
+    %has_w:bool = ne.i64 %win %z
+    %lv:bool = and.bool %has_l %has_v
+    %ready:bool = and.bool %lv %has_w
+    cbr %ready @update @done
+  block @update
+    call.sret @cg::CGRect %bnds @app::app_view_bounds(%view)
+    %bw:f64 = call @cg::cg_rect_width(%bnds)
+    %bh:f64 = call @cg::cg_rect_height(%bnds)
+    %raw_sc:f64 = call @app::app_window_backing_scale(%win)
+    %f0:f64 = const.f64 0.0
+    %f2:f64 = const.f64 2.0
+    %sc_ok:bool = gt.f64 %raw_sc %f0
+    %sc:f64 = select.f64 %sc_ok %raw_sc %f2
+    %pw:f64 = mul.f64 %bw %sc
+    %ph:f64 = mul.f64 %bh %sc
+    call.void @cg::cg_size_set(%dsz, %pw, %ph)
+    %sds_sp:i64 = str.ptr @sel_set_drawable_size
+    %sds_s:i64 = call @objc::sel_registerName(%sds_sp)
+    call.void @msg_set_size(%layer, %sds_s, %dsz)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_tick(%self:i64, %cmd:i64, %timer:i64) -> void eff[io]
+  block @entry
+    call.void @render_metal_frame()
+    ret.void
+end
+
+fn @create_delegate() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_delegate
+    %existing:i64 = call @objc::objc_getClass(%cn)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @inst(%existing) @reg
+  block @reg
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cn, %z)
+    %enc:i64 = str.ptr @enc_void_obj
+    %wc_sp:i64 = str.ptr @sel_win_will_close
+    %wc_s:i64 = call @objc::sel_registerName(%wc_sp)
+    %wc_imp:i64 = fn.ptr @on_window_will_close
+    %ok1:bool = call @objc::class_addMethod(%cls, %wc_s, %wc_imp, %enc)
+    %wr_sp:i64 = str.ptr @sel_win_did_resize
+    %wr_s:i64 = call @objc::sel_registerName(%wr_sp)
+    %wr_imp:i64 = fn.ptr @on_window_did_resize
+    %ok_wr:bool = call @objc::class_addMethod(%cls, %wr_s, %wr_imp, %enc)
+    %tk_sp:i64 = str.ptr @sel_on_tick
+    %tk_s:i64 = call @objc::sel_registerName(%tk_sp)
+    %tk_imp:i64 = fn.ptr @on_tick
+    %ok2:bool = call @objc::class_addMethod(%cls, %tk_s, %tk_imp, %enc)
+    call.void @objc::objc_registerClassPair(%cls)
+    br @inst(%cls)
+  block @inst(%c:i64)
+    %al_sp:i64 = str.ptr @sel_alloc
+    %al_s:i64 = call @objc::sel_registerName(%al_sp)
+    %in_sp:i64 = str.ptr @sel_init
+    %in_s:i64 = call @objc::sel_registerName(%in_sp)
+    %raw:i64 = call @objc::objc_msg0(%c, %al_s)
+    %obj:i64 = call @objc::objc_msg0(%raw, %in_s)
+    ret.i64 %obj
+end
+
+pub fn @canvas_present_and_run(%h:i64) -> void eff[io]
+  block @entry
+    %dsz:i64 = stack.alloc.struct @cg::CGSize
+    %z:i64 = const.i64 0
+    %a:i64 = field.load @CanvasHandle.app %h
+    %win:i64 = field.load @CanvasHandle.window %h
+    %view:i64 = field.load @CanvasHandle.view %h
+    %layer:i64 = field.load @CanvasHandle.layer %h
+    %dev:i64 = field.load @CanvasHandle.device %h
+    %queue:i64 = call @mtl::mtl_new_queue(%dev)
+
+    %ap:i64 = static.ptr @g_app_ptr
+    %wp:i64 = static.ptr @g_win_ptr
+    %vp:i64 = static.ptr @g_view_ptr
+    %lp:i64 = static.ptr @g_layer_ptr
+    %qp:i64 = static.ptr @g_queue_ptr
+    mem.store.i64 %ap %z %a
+    mem.store.i64 %wp %z %win
+    mem.store.i64 %vp %z %view
+    mem.store.i64 %lp %z %layer
+    mem.store.i64 %qp %z %queue
+
+    %dw:f64 = const.f64 1280.0
+    %dh:f64 = const.f64 960.0
+    call.void @cg::cg_size_set(%dsz, %dw, %dh)
+    %sds_sp:i64 = str.ptr @sel_set_drawable_size
+    %sds_s:i64 = call @objc::sel_registerName(%sds_sp)
+    call.void @msg_set_size(%layer, %sds_s, %dsz)
+
+    %del:i64 = call @create_delegate()
+    call.void @app::app_window_set_delegate(%win, %del)
+
+    %pol:bool = call @app::app_set_activation_policy(%a, %z)
+    call.void @app::app_window_center(%win)
+    call.void @render_metal_frame()
+    call.void @app::app_window_make_key_front(%win)
+    call.void @app::app_activate(%a)
+
+    %tc_p:i64 = str.ptr @cls_nstimer
+    %tc:i64 = call @objc::objc_getClass(%tc_p)
+    %ts_p:i64 = str.ptr @sel_sched_timer
+    %ts:i64 = call @objc::sel_registerName(%ts_p)
+    %tk_sp:i64 = str.ptr @sel_on_tick
+    %tk_s:i64 = call @objc::sel_registerName(%tk_sp)
+    %dt:f64 = const.f64 0.0166666667
+    %rep:bool = const.bool true
+    %timer:i64 = call @msg_sched_timer(%tc, %ts, %dt, %del, %tk_s, %z, %rep)
+
+    call.void @app::app_run(%a)
+    ret.void
+end

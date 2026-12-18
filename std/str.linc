@@ -1,0 +1,776 @@
+module std_str
+
+import "std/result.linc" as res
+
+const @s_nan:str = "NaN"
+const @s_inf:str = "Inf"
+const @s_neg_inf:str = "-Inf"
+
+fn @is_ascii_ws(%b:i64) -> bool eff[pure]
+  block @entry
+    %sp:i64 = const.i64 32
+    %tab:i64 = const.i64 9
+    %nl:i64 = const.i64 10
+    %cr:i64 = const.i64 13
+    %e0:bool = eq.i64 %b %sp
+    %e1:bool = eq.i64 %b %tab
+    %e2:bool = eq.i64 %b %nl
+    %e3:bool = eq.i64 %b %cr
+    %a0:bool = or.bool %e0 %e1
+    %a1:bool = or.bool %e2 %e3
+    %out:bool = or.bool %a0 %a1
+    ret.bool %out
+end
+
+pub fn @str_starts_with(%ptr:i64, %len:i64, %pfx:i64, %pfx_len:i64) -> bool eff[io]
+  block @entry
+    %ok_len:bool = ge.i64 %len %pfx_len
+    %z:i64 = const.i64 0
+    cbr %ok_len @loop(%z) @ret_false
+  block @loop(%i:i64)
+    %done:bool = ge.i64 %i %pfx_len
+    cbr %done @ret_true @cmp_byte
+  block @cmp_byte
+    %ca:i64 = mem.load.u8 %ptr %i
+    %cb:i64 = mem.load.u8 %pfx %i
+    %eqb:bool = eq.i64 %ca %cb
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    cbr %eqb @loop(%ni) @ret_false
+  block @ret_true
+    %t:bool = const.bool true
+    ret.bool %t
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @str_ends_with(%ptr:i64, %len:i64, %sfx:i64, %sfx_len:i64) -> bool eff[io]
+  block @entry
+    %ok_len:bool = ge.i64 %len %sfx_len
+    cbr %ok_len @setup @ret_false
+  block @setup
+    %start:i64 = sub.i64 %len %sfx_len
+    %z:i64 = const.i64 0
+    br @loop(%z)
+  block @loop(%i:i64)
+    %done:bool = ge.i64 %i %sfx_len
+    cbr %done @ret_true @cmp_byte
+  block @cmp_byte
+    %off:i64 = add.i64 %start %i
+    %ca:i64 = mem.load.u8 %ptr %off
+    %cb:i64 = mem.load.u8 %sfx %i
+    %eqb:bool = eq.i64 %ca %cb
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    cbr %eqb @loop(%ni) @ret_false
+  block @ret_true
+    %t:bool = const.bool true
+    ret.bool %t
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @str_parse_i64(%ptr:i64, %len:i64, %out_res:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %empty:bool = le.i64 %len %z
+    cbr %empty @err_syntax @check_sign
+  block @check_sign
+    %b0:i64 = mem.load.u8 %ptr %z
+    %c45:i64 = const.i64 45
+    %c43:i64 = const.i64 43
+    %one:i64 = const.i64 1
+    %is_neg:bool = eq.i64 %b0 %c45
+    cbr %is_neg @got_neg @check_plus
+  block @got_neg
+    %only_sign_n:bool = ge.i64 %one %len
+    %t:bool = const.bool true
+    cbr %only_sign_n @err_syntax @loop(%one, %z, %t)
+  block @check_plus
+    %is_plus:bool = eq.i64 %b0 %c43
+    %f:bool = const.bool false
+    cbr %is_plus @got_plus @loop(%z, %z, %f)
+  block @got_plus
+    %only_sign_p:bool = ge.i64 %one %len
+    cbr %only_sign_p @err_syntax @loop(%one, %z, %f)
+  block @loop(%i:i64, %acc:i64, %neg:bool)
+    %done:bool = ge.i64 %i %len
+    cbr %done @ok @step
+  block @step
+    %ch:i64 = mem.load.u8 %ptr %i
+    %c48:i64 = const.i64 48
+    %c57:i64 = const.i64 57
+    %ge0:bool = ge.i64 %ch %c48
+    %le9:bool = le.i64 %ch %c57
+    %is_dig:bool = and.bool %ge0 %le9
+    cbr %is_dig @acc_step @err_syntax
+  block @acc_step
+    %d:i64 = sub.i64 %ch %c48
+    %ten:i64 = const.i64 10
+    %ni:i64 = add.i64 %i %one
+    cbr %neg @acc_neg @acc_pos
+  block @acc_neg
+    %min_d10:i64 = const.i64 -922337203685477580
+    %c8:i64 = const.i64 8
+    %lt_lim:bool = lt.i64 %acc %min_d10
+    %eq_lim:bool = eq.i64 %acc %min_d10
+    %gt_8:bool = gt.i64 %d %c8
+    %eq_ovf:bool = and.bool %eq_lim %gt_8
+    %ovf_n:bool = or.bool %lt_lim %eq_ovf
+    cbr %ovf_n @err_overflow @do_neg
+  block @do_neg
+    %m_n:i64 = mul.i64 %acc %ten
+    %nacc_n:i64 = sub.i64 %m_n %d
+    br @loop(%ni, %nacc_n, %neg)
+  block @acc_pos
+    %max_d10:i64 = const.i64 922337203685477580
+    %c7:i64 = const.i64 7
+    %gt_lim:bool = gt.i64 %acc %max_d10
+    %eq_lim_p:bool = eq.i64 %acc %max_d10
+    %gt_7:bool = gt.i64 %d %c7
+    %eq_ovf_p:bool = and.bool %eq_lim_p %gt_7
+    %ovf_p:bool = or.bool %gt_lim %eq_ovf_p
+    cbr %ovf_p @err_overflow @do_pos
+  block @do_pos
+    %m_p:i64 = mul.i64 %acc %ten
+    %nacc_p:i64 = add.i64 %m_p %d
+    br @loop(%ni, %nacc_p, %neg)
+  block @ok
+    call.void @res::result_set_ok(%out_res, %acc)
+    ret.void
+  block @err_syntax
+    %e1:i64 = const.i64 1
+    call.void @res::result_set_err(%out_res, %e1)
+    ret.void
+  block @err_overflow
+    %e2:i64 = const.i64 2
+    call.void @res::result_set_err(%out_res, %e2)
+    ret.void
+end
+
+pub fn @str_format_i64(%buf:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %ok:bool = call @res::buf_push_i64(%buf, %val)
+    ret.bool %ok
+end
+
+fn @pow10_pos_f64(%e:i64) -> f64 eff[pure]
+  block @entry
+    %z:i64 = const.i64 0
+    %max_e:i64 = const.i64 310
+    %is_neg:bool = lt.i64 %e %z
+    %c0:i64 = select.i64 %is_neg %z %e
+    %is_hi:bool = gt.i64 %c0 %max_e
+    %ce:i64 = select.i64 %is_hi %max_e %c0
+    %one:f64 = const.f64 1.0
+    %ten:f64 = const.f64 10.0
+    br @loop(%ce, %one, %ten)
+  block @loop(%rem:i64, %acc:f64, %base:f64)
+    %done:bool = eq.i64 %rem %z
+    cbr %done @ret(%acc) @step
+  block @step
+    %c1:i64 = const.i64 1
+    %bit:i64 = and.i64 %rem %c1
+    %odd:bool = ne.i64 %bit %z
+    %mul_a:f64 = mul.f64 %acc %base
+    %nacc:f64 = select.f64 %odd %mul_a %acc
+    %nrem:i64 = ushr.i64 %rem %c1
+    %nbase:f64 = mul.f64 %base %base
+    br @loop(%nrem, %nacc, %nbase)
+  block @ret(%out:f64)
+    ret.f64 %out
+end
+
+fn @scale_pow10_f64(%v:f64, %exp:i64) -> f64 eff[pure]
+  block @entry
+    %z:i64 = const.i64 0
+    %c300:i64 = const.i64 300
+    %c325:i64 = const.i64 325
+    %neg350:i64 = const.i64 -350
+    %is_zero_e:bool = eq.i64 %exp %z
+    cbr %is_zero_e @ret_same @chk_pos
+  block @ret_same
+    ret.f64 %v
+  block @chk_pos
+    %is_pos:bool = gt.i64 %exp %z
+    cbr %is_pos @pos @neg
+  block @pos
+    %ovf:bool = gt.i64 %exp %c325
+    cbr %ovf @ret_inf @pos_fit
+  block @pos_fit
+    %big_p:bool = gt.i64 %exp %c300
+    cbr %big_p @pos_split @pos_single
+  block @pos_single
+    %p1:f64 = call @pow10_pos_f64(%exp)
+    %r1:f64 = mul.f64 %v %p1
+    ret.f64 %r1
+  block @pos_split
+    %p300:f64 = call @pow10_pos_f64(%c300)
+    %mid:f64 = mul.f64 %v %p300
+    %rem_p:i64 = sub.i64 %exp %c300
+    %pr:f64 = call @pow10_pos_f64(%rem_p)
+    %r2:f64 = mul.f64 %mid %pr
+    ret.f64 %r2
+  block @ret_inf
+    %inf_bits:i64 = const.i64 9218868437227405312
+    %inf:f64 = f64.from_bits %inf_bits
+    ret.f64 %inf
+  block @neg
+    %udf:bool = lt.i64 %exp %neg350
+    cbr %udf @ret_zero @neg_fit
+  block @neg_fit
+    %ne:i64 = neg.i64 %exp
+    %big_n:bool = gt.i64 %ne %c300
+    cbr %big_n @neg_split @neg_single
+  block @neg_single
+    %d1:f64 = call @pow10_pos_f64(%ne)
+    %q1:f64 = div.f64 %v %d1
+    ret.f64 %q1
+  block @neg_split
+    %d300:f64 = call @pow10_pos_f64(%c300)
+    %qmid:f64 = div.f64 %v %d300
+    %rem_n:i64 = sub.i64 %ne %c300
+    %dr:f64 = call @pow10_pos_f64(%rem_n)
+    %q2:f64 = div.f64 %qmid %dr
+    ret.f64 %q2
+  block @ret_zero
+    %fz:f64 = const.f64 0.0
+    ret.f64 %fz
+end
+
+pub fn @str_parse_f64(%ptr:i64, %len:i64, %out_res:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %c45:i64 = const.i64 45
+    %c43:i64 = const.i64 43
+    %c46:i64 = const.i64 46
+    %c48:i64 = const.i64 48
+    %c57:i64 = const.i64 57
+    %c69:i64 = const.i64 69
+    %c101:i64 = const.i64 101
+    %ten:i64 = const.i64 10
+    %sig_cap:i64 = const.i64 18
+    %empty:bool = le.i64 %len %z
+    cbr %empty @err @chk_sign
+  block @chk_sign
+    %b0:i64 = mem.load.u8 %ptr %z
+    %is_neg:bool = eq.i64 %b0 %c45
+    cbr %is_neg @got_sign(%t) @chk_plus
+  block @chk_plus
+    %is_plus:bool = eq.i64 %b0 %c43
+    cbr %is_plus @got_sign(%f) @int_loop(%z, %f, %z, %z, %z, %f)
+  block @got_sign(%sneg:bool)
+    br @int_loop(%one, %sneg, %z, %z, %z, %f)
+  block @int_loop(%i:i64, %neg:bool, %mant:i64, %sig:i64, %exp_adj:i64, %has_dig:bool)
+    %done_i:bool = ge.i64 %i %len
+    cbr %done_i @finish(%neg, %mant, %exp_adj, %has_dig) @int_ch
+  block @int_ch
+    %ch:i64 = mem.load.u8 %ptr %i
+    %ge0:bool = ge.i64 %ch %c48
+    %le9:bool = le.i64 %ch %c57
+    %is_dig:bool = and.bool %ge0 %le9
+    cbr %is_dig @int_dig @int_non_dig
+  block @int_dig
+    %d:i64 = sub.i64 %ch %c48
+    %ni:i64 = add.i64 %i %one
+    %can_add:bool = lt.i64 %sig %sig_cap
+    cbr %can_add @int_add @int_skip
+  block @int_add
+    %m_nz:bool = ne.i64 %mant %z
+    %d_nz:bool = ne.i64 %d %z
+    %any_nz:bool = or.bool %m_nz %d_nz
+    %m10:i64 = mul.i64 %mant %ten
+    %nm:i64 = add.i64 %m10 %d
+    %ns_inc:i64 = add.i64 %sig %one
+    %ns:i64 = select.i64 %any_nz %ns_inc %sig
+    br @int_loop(%ni, %neg, %nm, %ns, %exp_adj, %t)
+  block @int_skip
+    %ne_adj:i64 = add.i64 %exp_adj %one
+    br @int_loop(%ni, %neg, %mant, %sig, %ne_adj, %t)
+  block @int_non_dig
+    %is_dot:bool = eq.i64 %ch %c46
+    %ni_dot:i64 = add.i64 %i %one
+    cbr %is_dot @frac_loop(%ni_dot, %neg, %mant, %sig, %exp_adj, %has_dig) @chk_exp_i
+  block @chk_exp_i
+    %is_e:bool = eq.i64 %ch %c101
+    %is_E:bool = eq.i64 %ch %c69
+    %any_e:bool = or.bool %is_e %is_E
+    cbr %any_e @exp_start(%ni_dot, %neg, %mant, %exp_adj, %has_dig) @err
+  block @frac_loop(%fi:i64, %fneg:bool, %fmant:i64, %fsig:i64, %fexp:i64, %fhas:bool)
+    %done_f:bool = ge.i64 %fi %len
+    cbr %done_f @finish(%fneg, %fmant, %fexp, %fhas) @frac_ch
+  block @frac_ch
+    %fch:i64 = mem.load.u8 %ptr %fi
+    %fge0:bool = ge.i64 %fch %c48
+    %fle9:bool = le.i64 %fch %c57
+    %fis_dig:bool = and.bool %fge0 %fle9
+    cbr %fis_dig @frac_dig @frac_non_dig
+  block @frac_dig
+    %fd:i64 = sub.i64 %fch %c48
+    %nfi:i64 = add.i64 %fi %one
+    %fcan:bool = lt.i64 %fsig %sig_cap
+    cbr %fcan @frac_add @frac_skip
+  block @frac_add
+    %fm_nz:bool = ne.i64 %fmant %z
+    %fd_nz:bool = ne.i64 %fd %z
+    %fany_nz:bool = or.bool %fm_nz %fd_nz
+    %fm10:i64 = mul.i64 %fmant %ten
+    %nfm:i64 = add.i64 %fm10 %fd
+    %nfs_inc:i64 = add.i64 %fsig %one
+    %nfs:i64 = select.i64 %fany_nz %nfs_inc %fsig
+    %nfexp:i64 = sub.i64 %fexp %one
+    br @frac_loop(%nfi, %fneg, %nfm, %nfs, %nfexp, %t)
+  block @frac_skip
+    br @frac_loop(%nfi, %fneg, %fmant, %fsig, %fexp, %t)
+  block @frac_non_dig
+    %fis_e:bool = eq.i64 %fch %c101
+    %fis_E:bool = eq.i64 %fch %c69
+    %fany_e:bool = or.bool %fis_e %fis_E
+    %nfi_e:i64 = add.i64 %fi %one
+    cbr %fany_e @exp_start(%nfi_e, %fneg, %fmant, %fexp, %fhas) @err
+  block @exp_start(%ei:i64, %eneg:bool, %emant:i64, %e_adj:i64, %ehas:bool)
+    cbr %ehas @exp_chk_end @err
+  block @exp_chk_end
+    %e_eof:bool = ge.i64 %ei %len
+    cbr %e_eof @err @exp_sign
+  block @exp_sign
+    %ech0:i64 = mem.load.u8 %ptr %ei
+    %eis_m:bool = eq.i64 %ech0 %c45
+    %nei1:i64 = add.i64 %ei %one
+    cbr %eis_m @exp_after_sign(%nei1, %t) @exp_chk_p
+  block @exp_chk_p
+    %eis_p:bool = eq.i64 %ech0 %c43
+    cbr %eis_p @exp_after_sign(%nei1, %f) @exp_loop(%ei, %f, %z, %f)
+  block @exp_after_sign(%esi:i64, %es_neg:bool)
+    %es_eof:bool = ge.i64 %esi %len
+    cbr %es_eof @err @exp_loop(%esi, %es_neg, %z, %f)
+  block @exp_loop(%li:i64, %lneg:bool, %lval:i64, %lhas:bool)
+    %ldone:bool = ge.i64 %li %len
+    cbr %ldone @exp_done(%lneg, %lval, %lhas) @exp_ch
+  block @exp_ch
+    %lch:i64 = mem.load.u8 %ptr %li
+    %lge0:bool = ge.i64 %lch %c48
+    %lle9:bool = le.i64 %lch %c57
+    %lis_dig:bool = and.bool %lge0 %lle9
+    cbr %lis_dig @exp_dig @err
+  block @exp_dig
+    %ld:i64 = sub.i64 %lch %c48
+    %nli:i64 = add.i64 %li %one
+    %cap_e:i64 = const.i64 10000
+    %under:bool = lt.i64 %lval %cap_e
+    %lv10:i64 = mul.i64 %lval %ten
+    %nlv_raw:i64 = add.i64 %lv10 %ld
+    %nlv:i64 = select.i64 %under %nlv_raw %cap_e
+    br @exp_loop(%nli, %lneg, %nlv, %t)
+  block @exp_done(%dn:bool, %dv:i64, %dh:bool)
+    cbr %dh @exp_apply @err
+  block @exp_apply
+    %dv_neg:i64 = neg.i64 %dv
+    %signed_e:i64 = select.i64 %dn %dv_neg %dv
+    %tot_e:i64 = add.i64 %e_adj %signed_e
+    br @finish(%eneg, %emant, %tot_e, %t)
+  block @finish(%rneg:bool, %rmant:i64, %rexp:i64, %rhas:bool)
+    cbr %rhas @build @err
+  block @build
+    %is_zm:bool = eq.i64 %rmant %z
+    cbr %is_zm @build_zero @build_nz
+  block @build_zero
+    %fz:f64 = const.f64 0.0
+    %nz:f64 = neg.f64 %fz
+    %zv:f64 = select.f64 %rneg %nz %fz
+    %zbits:i64 = f64.to_bits %zv
+    call.void @res::result_set_ok(%out_res, %zbits)
+    ret.void
+  block @build_nz
+    %mf:f64 = f64.from_i64 %rmant
+    %scaled:f64 = call @scale_pow10_f64(%mf, %rexp)
+    %nsc:f64 = neg.f64 %scaled
+    %out_v:f64 = select.f64 %rneg %nsc %scaled
+    %bits:i64 = f64.to_bits %out_v
+    call.void @res::result_set_ok(%out_res, %bits)
+    ret.void
+  block @err
+    call.void @res::result_set_err(%out_res, %one)
+    ret.void
+end
+
+pub fn @str_parse_f32(%ptr:i64, %len:i64, %out_res:i64) -> void eff[io]
+  block @entry
+    call.void @str_parse_f64(%ptr, %len, %out_res)
+    %ok:bool = field.load @res::Result.ok %out_res
+    cbr %ok @conv @done
+  block @conv
+    %b64:i64 = field.load @res::Result.val %out_res
+    %d:f64 = f64.from_bits %b64
+    %s:f32 = f32.from_f64 %d
+    %b32:i64 = f32.to_bits %s
+    call.void @res::result_set_ok(%out_res, %b32)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @str_format_f64(%buf:i64, %val:f64, %prec:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %c9:i64 = const.i64 9
+    %ten:i64 = const.i64 10
+    %c45:i64 = const.i64 45
+    %c46:i64 = const.i64 46
+    %c48:i64 = const.i64 48
+    %bits:i64 = f64.to_bits %val
+    %c63:i64 = const.i64 63
+    %c52:i64 = const.i64 52
+    %emask:i64 = const.i64 2047
+    %fmask:i64 = const.i64 4503599627370495
+    %sign:i64 = ushr.i64 %bits %c63
+    %exp_raw:i64 = ushr.i64 %bits %c52
+    %exp:i64 = and.i64 %exp_raw %emask
+    %frac_bits:i64 = and.i64 %bits %fmask
+    %is_spec:bool = eq.i64 %exp %emask
+    cbr %is_spec @special @finite
+  block @special
+    %is_nan:bool = ne.i64 %frac_bits %z
+    cbr %is_nan @emit_nan @emit_inf
+  block @emit_nan
+    %np:i64 = str.ptr @s_nan
+    %nl:i64 = str.len @s_nan
+    %ok_n:bool = call @res::buf_push_bytes(%buf, %np, %nl)
+    ret.bool %ok_n
+  block @emit_inf
+    %is_ni:bool = ne.i64 %sign %z
+    cbr %is_ni @emit_neg_inf @emit_pos_inf
+  block @emit_neg_inf
+    %nip:i64 = str.ptr @s_neg_inf
+    %nil:i64 = str.len @s_neg_inf
+    %ok_ni:bool = call @res::buf_push_bytes(%buf, %nip, %nil)
+    ret.bool %ok_ni
+  block @emit_pos_inf
+    %pip:i64 = str.ptr @s_inf
+    %pil:i64 = str.len @s_inf
+    %ok_pi:bool = call @res::buf_push_bytes(%buf, %pip, %pil)
+    ret.bool %ok_pi
+  block @finite
+    %is_neg:bool = ne.i64 %sign %z
+    cbr %is_neg @emit_minus @after_sign
+  block @emit_minus
+    %ok_m:bool = call @res::buf_push_u8(%buf, %c45)
+    cbr %ok_m @after_sign @fail
+  block @after_sign
+    %p_lo:bool = lt.i64 %prec %z
+    %p0:i64 = select.i64 %p_lo %z %prec
+    %p_hi:bool = gt.i64 %p0 %c9
+    %p:i64 = select.i64 %p_hi %c9 %p0
+    br @pow_i(%p, %one)
+  block @pow_i(%pi:i64, %sc:i64)
+    %pd:bool = eq.i64 %pi %z
+    cbr %pd @have_scale(%sc) @pow_i_step
+  block @pow_i_step
+    %npi:i64 = sub.i64 %pi %one
+    %nsc:i64 = mul.i64 %sc %ten
+    br @pow_i(%npi, %nsc)
+  block @have_scale(%scale_i:i64)
+    %av:f64 = abs.f64 %val
+    %lim52:f64 = const.f64 4503599627370496.0
+    %has_frac:bool = lt.f64 %av %lim52
+    cbr %has_frac @split_small @chk_u63
+  block @split_small
+    %ip0:i64 = f64.to_i64 %av
+    %ipf:f64 = f64.from_i64 %ip0
+    %rem:f64 = sub.f64 %av %ipf
+    %scale_f:f64 = f64.from_i64 %scale_i
+    %sfr:f64 = mul.f64 %rem %scale_f
+    %fi:i64 = f64.to_i64 %sfr
+    %ff:f64 = f64.from_i64 %fi
+    %diff:f64 = sub.f64 %sfr %ff
+    %half:f64 = const.f64 0.5
+    %up:bool = ge.f64 %diff %half
+    %fi1:i64 = add.i64 %fi %one
+    %rf0:i64 = select.i64 %up %fi1 %fi
+    %carry:bool = ge.i64 %rf0 %scale_i
+    %ip1:i64 = add.i64 %ip0 %one
+    %ip:i64 = select.i64 %carry %ip1 %ip0
+    %rf:i64 = select.i64 %carry %z %rf0
+    %ok_ip:bool = call @res::buf_push_i64(%buf, %ip)
+    cbr %ok_ip @emit_frac(%rf) @fail
+  block @chk_u63
+    %lim63:f64 = const.f64 9223372036854775808.0
+    %fits63:bool = lt.f64 %av %lim63
+    cbr %fits63 @emit_int63 @emit_huge_loop(%av, %z)
+  block @emit_int63
+    %bi:i64 = f64.to_i64 %av
+    %ok_bi:bool = call @res::buf_push_i64(%buf, %bi)
+    cbr %ok_bi @emit_frac(%z) @fail
+  block @emit_huge_loop(%hv:f64, %nz:i64)
+    %lim18:f64 = const.f64 1000000000000000000.0
+    %small_h:bool = lt.f64 %hv %lim18
+    cbr %small_h @emit_huge_done(%hv, %nz) @emit_huge_step
+  block @emit_huge_step
+    %ten_f:f64 = const.f64 10.0
+    %nhv:f64 = div.f64 %hv %ten_f
+    %nnz:i64 = add.i64 %nz %one
+    br @emit_huge_loop(%nhv, %nnz)
+  block @emit_huge_done(%fhv:f64, %fnz:i64)
+    %hi_i:i64 = f64.to_i64 %fhv
+    %ok_hi:bool = call @res::buf_push_i64(%buf, %hi_i)
+    cbr %ok_hi @emit_huge_zeros(%fnz) @fail
+  block @emit_huge_zeros(%rz:i64)
+    %rz_done:bool = le.i64 %rz %z
+    cbr %rz_done @emit_frac(%z) @emit_huge_z_step
+  block @emit_huge_z_step
+    %ok_hz:bool = call @res::buf_push_u8(%buf, %c48)
+    %nrz:i64 = sub.i64 %rz %one
+    cbr %ok_hz @emit_huge_zeros(%nrz) @fail
+  block @emit_frac(%frac_v:i64)
+    %want_f:bool = gt.i64 %p %z
+    cbr %want_f @emit_dot @ret_ok
+  block @emit_dot
+    %ok_d:bool = call @res::buf_push_u8(%buf, %c46)
+    %div0:i64 = div.i64 %scale_i %ten
+    cbr %ok_d @frac_out(%div0, %p) @fail
+  block @frac_out(%dv:i64, %cnt:i64)
+    %fc_done:bool = le.i64 %cnt %z
+    cbr %fc_done @ret_ok @frac_out_step
+  block @frac_out_step
+    %q:i64 = div.i64 %frac_v %dv
+    %dig:i64 = rem.i64 %q %ten
+    %ch:i64 = add.i64 %dig %c48
+    %ok_c:bool = call @res::buf_push_u8(%buf, %ch)
+    %ndv:i64 = div.i64 %dv %ten
+    %ncnt:i64 = sub.i64 %cnt %one
+    cbr %ok_c @frac_out(%ndv, %ncnt) @fail
+  block @ret_ok
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @str_format_f32(%buf:i64, %val:f32, %prec:i64) -> bool eff[io]
+  block @entry
+    %d:f64 = f64.from_f32 %val
+    %ok:bool = call @str_format_f64(%buf, %d, %prec)
+    ret.bool %ok
+end
+
+pub fn @str_trim_ascii_ws(%ptr:i64, %len:i64, %out_slice:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    br @trim_left(%z)
+  block @trim_left(%lo:i64)
+    %done_l:bool = ge.i64 %lo %len
+    cbr %done_l @trim_right(%lo, %len) @check_left
+  block @check_left
+    %bl:i64 = mem.load.u8 %ptr %lo
+    %wsl:bool = call @is_ascii_ws(%bl)
+    %nlo:i64 = add.i64 %lo %one
+    cbr %wsl @trim_left(%nlo) @trim_right(%lo, %len)
+  block @trim_right(%s:i64, %hi:i64)
+    %done_r:bool = le.i64 %hi %s
+    cbr %done_r @finish(%s, %hi) @check_right
+  block @check_right
+    %nhi:i64 = sub.i64 %hi %one
+    %br_ch:i64 = mem.load.u8 %ptr %nhi
+    %wsr:bool = call @is_ascii_ws(%br_ch)
+    cbr %wsr @trim_right(%s, %nhi) @finish(%s, %hi)
+  block @finish(%fs:i64, %fe:i64)
+    %out_ptr:i64 = add.i64 %ptr %fs
+    %out_len:i64 = sub.i64 %fe %fs
+    call.void @res::slice_init(%out_slice, %out_ptr, %out_len)
+    ret.void
+end
+
+pub fn @str_utf8_char_len(%lead_byte:i64) -> i64 eff[pure]
+  block @entry
+    %z:i64 = const.i64 0
+    %c127:i64 = const.i64 127
+    %c194:i64 = const.i64 194
+    %c223:i64 = const.i64 223
+    %c224:i64 = const.i64 224
+    %c239:i64 = const.i64 239
+    %c240:i64 = const.i64 240
+    %c244:i64 = const.i64 244
+    %ge0:bool = ge.i64 %lead_byte %z
+    %le127:bool = le.i64 %lead_byte %c127
+    %is1:bool = and.bool %ge0 %le127
+    cbr %is1 @r1 @chk2
+  block @chk2
+    %ge194:bool = ge.i64 %lead_byte %c194
+    %le223:bool = le.i64 %lead_byte %c223
+    %is2:bool = and.bool %ge194 %le223
+    cbr %is2 @r2 @chk3
+  block @chk3
+    %ge224:bool = ge.i64 %lead_byte %c224
+    %le239:bool = le.i64 %lead_byte %c239
+    %is3:bool = and.bool %ge224 %le239
+    cbr %is3 @r3 @chk4
+  block @chk4
+    %ge240:bool = ge.i64 %lead_byte %c240
+    %le244:bool = le.i64 %lead_byte %c244
+    %is4:bool = and.bool %ge240 %le244
+    cbr %is4 @r4 @bad
+  block @r1
+    %v1:i64 = const.i64 1
+    ret.i64 %v1
+  block @r2
+    %v2:i64 = const.i64 2
+    ret.i64 %v2
+  block @r3
+    %v3:i64 = const.i64 3
+    ret.i64 %v3
+  block @r4
+    %v4:i64 = const.i64 4
+    ret.i64 %v4
+  block @bad
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+pub fn @str_utf8_count(%ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    br @loop(%z, %z)
+  block @loop(%i:i64, %cnt:i64)
+    %done:bool = ge.i64 %i %len
+    cbr %done @ok(%cnt) @step
+  block @step
+    %b:i64 = mem.load.u8 %ptr %i
+    %clen:i64 = call @str_utf8_char_len(%b)
+    %bad_lead:bool = lt.i64 %clen %one
+    cbr %bad_lead @invalid @advance
+  block @advance
+    %ni:i64 = add.i64 %i %clen
+    %trunc:bool = gt.i64 %ni %len
+    %ncnt:i64 = add.i64 %cnt %one
+    cbr %trunc @invalid @loop(%ni, %ncnt)
+  block @ok(%out:i64)
+    ret.i64 %out
+  block @invalid
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+pub fn @path_basename_off(%ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %slash:i64 = const.i64 47
+    %empty:bool = le.i64 %len %z
+    cbr %empty @ret_zero @strip_trail(%len)
+  block @strip_trail(%end:i64)
+    %gt1:bool = gt.i64 %end %one
+    cbr %gt1 @chk_trail @scan_init(%end)
+  block @chk_trail
+    %prev:i64 = sub.i64 %end %one
+    %ch:i64 = mem.load.u8 %ptr %prev
+    %is_sl:bool = eq.i64 %ch %slash
+    cbr %is_sl @strip_trail(%prev) @scan_init(%end)
+  block @scan_init(%e:i64)
+    %start_i:i64 = sub.i64 %e %one
+    br @scan(%start_i)
+  block @scan(%i:i64)
+    %done:bool = lt.i64 %i %z
+    cbr %done @ret_zero @chk_slash
+  block @chk_slash
+    %c:i64 = mem.load.u8 %ptr %i
+    %hit:bool = eq.i64 %c %slash
+    %ni:i64 = sub.i64 %i %one
+    cbr %hit @found(%i) @scan(%ni)
+  block @found(%pos:i64)
+    %off:i64 = add.i64 %pos %one
+    ret.i64 %off
+  block @ret_zero
+    ret.i64 %z
+end
+
+pub fn @path_dirname_len(%ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %slash:i64 = const.i64 47
+    %empty:bool = le.i64 %len %z
+    cbr %empty @ret_zero @strip_trail(%len)
+  block @strip_trail(%end:i64)
+    %gt1:bool = gt.i64 %end %one
+    cbr %gt1 @chk_trail @scan_init(%end)
+  block @chk_trail
+    %prev:i64 = sub.i64 %end %one
+    %ch:i64 = mem.load.u8 %ptr %prev
+    %is_sl:bool = eq.i64 %ch %slash
+    cbr %is_sl @strip_trail(%prev) @scan_init(%end)
+  block @scan_init(%e:i64)
+    %start_i:i64 = sub.i64 %e %one
+    br @scan(%start_i)
+  block @scan(%i:i64)
+    %done:bool = lt.i64 %i %z
+    cbr %done @ret_zero @chk_slash
+  block @chk_slash
+    %c:i64 = mem.load.u8 %ptr %i
+    %hit:bool = eq.i64 %c %slash
+    %ni:i64 = sub.i64 %i %one
+    cbr %hit @found(%i) @scan(%ni)
+  block @found(%pos:i64)
+    %is_root:bool = eq.i64 %pos %z
+    cbr %is_root @ret_one @ret_pos
+  block @ret_one
+    ret.i64 %one
+  block @ret_pos
+    ret.i64 %pos
+  block @ret_zero
+    ret.i64 %z
+end
+
+pub fn @path_join(%buf:i64, %a_ptr:i64, %a_len:i64, %b_ptr:i64, %b_len:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %slash:i64 = const.i64 47
+    %a_empty:bool = le.i64 %a_len %z
+    cbr %a_empty @only_b @push_a
+  block @only_b
+    %ok_b0:bool = call @res::buf_push_bytes(%buf, %b_ptr, %b_len)
+    ret.bool %ok_b0
+  block @push_a
+    %ok_a:bool = call @res::buf_push_bytes(%buf, %a_ptr, %a_len)
+    cbr %ok_a @chk_b @fail
+  block @chk_b
+    %b_empty:bool = le.i64 %b_len %z
+    cbr %b_empty @ok_done @chk_sep
+  block @chk_sep
+    %last_a_idx:i64 = sub.i64 %a_len %one
+    %last_a:i64 = mem.load.u8 %a_ptr %last_a_idx
+    %a_has_sl:bool = eq.i64 %last_a %slash
+    %first_b:i64 = mem.load.u8 %b_ptr %z
+    %b_has_sl:bool = eq.i64 %first_b %slash
+    cbr %a_has_sl @a_sl @a_nosl
+  block @a_sl
+    cbr %b_has_sl @push_b_skip1 @push_b_full
+  block @a_nosl
+    cbr %b_has_sl @push_b_full @emit_sl
+  block @emit_sl
+    %ok_s:bool = call @res::buf_push_u8(%buf, %slash)
+    cbr %ok_s @push_b_full @fail
+  block @push_b_skip1
+    %b_ptr1:i64 = add.i64 %b_ptr %one
+    %b_len1:i64 = sub.i64 %b_len %one
+    %ok_b1:bool = call @res::buf_push_bytes(%buf, %b_ptr1, %b_len1)
+    ret.bool %ok_b1
+  block @push_b_full
+    %ok_bf:bool = call @res::buf_push_bytes(%buf, %b_ptr, %b_len)
+    ret.bool %ok_bf
+  block @ok_done
+    %t:bool = const.bool true
+    ret.bool %t
+  block @fail
+    %f:bool = const.bool false
+    ret.bool %f
+end

@@ -1,0 +1,106 @@
+module wave_pulse
+
+const @s_name:str = "QUANTUM PULSE v2"
+const @s_color:str = "#a855f7"
+
+fn @tri(%phase:i64) -> i64 eff[pure]
+  block @entry
+    %c2:i64 = const.i64 2
+    %c127:i64 = const.i64 127
+    %c128:i64 = const.i64 128
+    %c255:i64 = const.i64 255
+    %m:i64 = and.i64 %phase %c255
+    %first:bool = lt.i64 %m %c128
+    %mirror:i64 = sub.i64 %c255 %m
+    %u:i64 = select.i64 %first %m %mirror
+    %u2:i64 = mul.i64 %u %c2
+    %t:i64 = sub.i64 %u2 %c127
+    ret.i64 %t
+end
+
+fn @clamp_sample(%v:i64) -> i64 eff[pure]
+  block @entry
+    %c0:i64 = const.i64 0
+    %c1000:i64 = const.i64 1000
+    %lo:bool = lt.i64 %v %c0
+    %v1:i64 = select.i64 %lo %c0 %v
+    %hi:bool = gt.i64 %v1 %c1000
+    %v2:i64 = select.i64 %hi %c1000 %v1
+    ret.i64 %v2
+end
+
+pub fn @plugin_name() -> i64 eff[io]
+  block @entry
+    %p:i64 = str.ptr @s_name
+    ret.i64 %p
+end
+
+pub fn @plugin_color() -> i64 eff[io]
+  block @entry
+    %p:i64 = str.ptr @s_color
+    ret.i64 %p
+end
+
+pub fn @plugin_sample(%i:i64, %tick:i64) -> i64 eff[pure]
+  post ge.i64 %ret 0
+  post le.i64 %ret 1000
+  block @entry
+    %m63:i64 = const.i64 63
+    %m65535:i64 = const.i64 65535
+    %im:i64 = and.i64 %i %m63
+    %tm:i64 = and.i64 %tick %m65535
+    %c0:i64 = const.i64 0
+    %c2:i64 = const.i64 2
+    %c4:i64 = const.i64 4
+    %c7:i64 = const.i64 7
+    %c8:i64 = const.i64 8
+    %c9:i64 = const.i64 9
+    %c12:i64 = const.i64 12
+    %c13:i64 = const.i64 13
+    %c16:i64 = const.i64 16
+    %c20:i64 = const.i64 20
+    %c32:i64 = const.i64 32
+    %c90:i64 = const.i64 90
+    %cm90:i64 = const.i64 -90
+    %c112:i64 = const.i64 112
+    %c128:i64 = const.i64 128
+    %cm140:i64 = const.i64 -140
+    %c170:i64 = const.i64 170
+    %c220:i64 = const.i64 220
+    %cm220:i64 = const.i64 -220
+    %c255:i64 = const.i64 255
+    %c500:i64 = const.i64 500
+    %t2:i64 = mul.i64 %tm %c2
+    %pwm_raw:i64 = call @tri(%t2)
+    %pwm_off:i64 = shr.i64 %pwm_raw %c2
+    %duty:i64 = add.i64 %c112 %pwm_off
+    %i8:i64 = mul.i64 %im %c8
+    %t4:i64 = mul.i64 %tm %c4
+    %p_sum:i64 = add.i64 %i8 %t4
+    %phase:i64 = and.i64 %p_sum %c255
+    %is_hi:bool = lt.i64 %phase %duty
+    %base:i64 = select.i64 %is_hi %c220 %cm220
+    %i32:i64 = mul.i64 %im %c32
+    %t13:i64 = mul.i64 %tm %c13
+    %c_sum:i64 = sub.i64 %i32 %t13
+    %c_phase:i64 = and.i64 %c_sum %c255
+    %c_hi:bool = lt.i64 %c_phase %c128
+    %carrier:i64 = select.i64 %c_hi %c90 %cm90
+    %i12:i64 = mul.i64 %im %c12
+    %t9:i64 = mul.i64 %tm %c9
+    %sp_sum:i64 = add.i64 %i12 %t9
+    %sp_phase:i64 = and.i64 %sp_sum %c255
+    %sp_hit:bool = lt.i64 %sp_phase %c20
+    %spike:i64 = select.i64 %sp_hit %c170 %c0
+    %t7:i64 = mul.i64 %tm %c7
+    %dp_sum:i64 = sub.i64 %i12 %t7
+    %dp_phase:i64 = and.i64 %dp_sum %c255
+    %dp_hit:bool = lt.i64 %dp_phase %c16
+    %dip:i64 = select.i64 %dp_hit %cm140 %c0
+    %s1:i64 = add.i64 %base %carrier
+    %s2:i64 = add.i64 %spike %dip
+    %sum:i64 = add.i64 %s1 %s2
+    %raw:i64 = add.i64 %c500 %sum
+    %out:i64 = call @clamp_sample(%raw)
+    ret.i64 %out
+end

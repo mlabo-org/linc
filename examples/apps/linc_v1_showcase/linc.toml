@@ -1,0 +1,24 @@
+[package]
+name = "linc-v1-showcase"
+version = "1.0.0"
+entry = "src/main.linc"
+kind = "gui"
+min_macos = "14.0"
+
+[paths]
+ui = "src/ui"
+
+[profile.dev]
+opt = true
+debug_checks = true
+
+[profile.release]
+opt = true
+debug_checks = false
+
+[bundle]
+app_name = "LincV1Showcase"
+bundle_id = "org.mlabo.linc-v1-showcase"
+resources = ["assets/banner.txt"]
+high_resolution = true
+menu_bar_only = false

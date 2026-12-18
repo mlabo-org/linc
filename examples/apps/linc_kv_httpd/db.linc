@@ -1,0 +1,184 @@
+module kv_db
+
+import "std/result.linc" as res
+import "std/sqlite.linc" as sqlite
+
+const @sql_mem:str = ":memory:"
+const @sql_create:str = "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL, score INTEGER NOT NULL);"
+const @sql_insert:str = "INSERT INTO notes(id, title, score) VALUES(?1, ?2, ?3);"
+const @sql_select:str = "SELECT id, title, score FROM notes ORDER BY id ASC;"
+
+const @s_note1:str = "linc-arm64"
+const @s_note2:str = "sqlite-ffi"
+const @s_note3:str = "tcp-loopback"
+
+const @j_open:str = "{\"notes\":["
+const @j_item_a:str = "{\"id\":"
+const @j_item_b:str = ",\"title\":\""
+const @j_item_c:str = "\",\"score\":"
+const @j_item_d:str = "}"
+const @j_comma:str = ","
+const @j_close:str = "]}"
+
+pub struct @DbState
+  db:i64
+  row_count:i64
+end
+
+pub fn @db_open_and_seed(%st:i64) -> i64 eff[io]
+  block @entry
+    %stmt_slot:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %db_slot:i64 = field.ptr @DbState.db %st
+    %mem_p:i64 = str.ptr @sql_mem
+    %rc0:i64 = call @sqlite::sqlite3_open(%mem_p, %db_slot)
+    %ok0:bool = eq.i64 %rc0 %z
+    cbr %ok0 @create_tbl @fail(%rc0)
+  block @create_tbl
+    %db:i64 = field.load @DbState.db %st
+    %csql:i64 = str.ptr @sql_create
+    %rc1:i64 = call @sqlite::sqlite3_exec(%db, %csql, %z, %z, %z)
+    %ok1:bool = eq.i64 %rc1 %z
+    cbr %ok1 @prep_ins @fail(%rc1)
+  block @prep_ins
+    %isql:i64 = str.ptr @sql_insert
+    %neg1:i64 = const.i64 -1
+    %rc2:i64 = call @sqlite::sqlite3_prepare_v2(%db, %isql, %neg1, %stmt_slot, %z)
+    %ok2:bool = eq.i64 %rc2 %z
+    cbr %ok2 @do_inserts @fail(%rc2)
+  block @do_inserts
+    %stmt:i64 = mem.load.i64 %stmt_slot %z
+    %id1:i64 = const.i64 1
+    %t1:i64 = str.ptr @s_note1
+    %sc1:i64 = const.i64 100
+    %r1:i64 = call @db_insert_one(%stmt, %id1, %t1, %sc1)
+    %ok_r1:bool = eq.i64 %r1 %z
+    cbr %ok_r1 @ins2 @fin_fail(%stmt, %r1)
+  block @ins2
+    %id2:i64 = const.i64 2
+    %t2:i64 = str.ptr @s_note2
+    %sc2:i64 = const.i64 250
+    %r2:i64 = call @db_insert_one(%stmt, %id2, %t2, %sc2)
+    %ok_r2:bool = eq.i64 %r2 %z
+    cbr %ok_r2 @ins3 @fin_fail(%stmt, %r2)
+  block @ins3
+    %id3:i64 = const.i64 3
+    %t3:i64 = str.ptr @s_note3
+    %sc3:i64 = const.i64 420
+    %r3:i64 = call @db_insert_one(%stmt, %id3, %t3, %sc3)
+    %ok_r3:bool = eq.i64 %r3 %z
+    cbr %ok_r3 @done_ins @fin_fail(%stmt, %r3)
+  block @done_ins
+    %rf:i64 = call @sqlite::sqlite3_finalize(%stmt)
+    %three:i64 = const.i64 3
+    field.store @DbState.row_count %st %three
+    ret.i64 %rf
+  block @fin_fail(%s_bad:i64, %code:i64)
+    %ign:i64 = call @sqlite::sqlite3_finalize(%s_bad)
+    ret.i64 %code
+  block @fail(%err:i64)
+    ret.i64 %err
+end
+
+fn @db_insert_one(%stmt:i64, %id:i64, %title_cstr:i64, %score:i64) -> i64 eff[io]
+  block @entry
+    %p1:i64 = const.i64 1
+    %p2:i64 = const.i64 2
+    %p3:i64 = const.i64 3
+    %neg1:i64 = const.i64 -1
+    %z:i64 = const.i64 0
+    %c1:i64 = call @sqlite::sqlite3_bind_int64(%stmt, %p1, %id)
+    %c2:i64 = call @sqlite::sqlite3_bind_text(%stmt, %p2, %title_cstr, %neg1, %z)
+    %c3:i64 = call @sqlite::sqlite3_bind_int64(%stmt, %p3, %score)
+    %st:i64 = call @sqlite::sqlite3_step(%stmt)
+    %done_code:i64 = const.i64 101
+    %is_done:bool = eq.i64 %st %done_code
+    %r_rst:i64 = call @sqlite::sqlite3_reset(%stmt)
+    %r_clr:i64 = call @sqlite::sqlite3_clear_bindings(%stmt)
+    %bad:i64 = const.i64 -1
+    %out:i64 = select.i64 %is_done %z %bad
+    ret.i64 %out
+end
+
+pub fn @db_query_notes_json(%st:i64, %bb:i64) -> i64 eff[io]
+  block @entry
+    %stmt_slot:i64 = stack.alloc 8 8
+    %db:i64 = field.load @DbState.db %st
+    %qsql:i64 = str.ptr @sql_select
+    %neg1:i64 = const.i64 -1
+    %z:i64 = const.i64 0
+    %rc:i64 = call @sqlite::sqlite3_prepare_v2(%db, %qsql, %neg1, %stmt_slot, %z)
+    %ok:bool = eq.i64 %rc %z
+    cbr %ok @begin_json @fail(%rc)
+  block @begin_json
+    %stmt:i64 = mem.load.i64 %stmt_slot %z
+    %op_p:i64 = str.ptr @j_open
+    %op_l:i64 = str.len @j_open
+    %b0:bool = call @res::buf_push_bytes(%bb, %op_p, %op_l)
+    br @row_loop(%z)
+  block @row_loop(%n:i64)
+    %step_rc:i64 = call @sqlite::sqlite3_step(%stmt)
+    %row_code:i64 = const.i64 100
+    %has_row:bool = eq.i64 %step_rc %row_code
+    cbr %has_row @emit_row @finish_json
+  block @emit_row
+    %need_comma:bool = gt.i64 %n %z
+    cbr %need_comma @put_comma @put_fields
+  block @put_comma
+    %cp:i64 = str.ptr @j_comma
+    %cl:i64 = str.len @j_comma
+    %bc:bool = call @res::buf_push_bytes(%bb, %cp, %cl)
+    br @put_fields
+  block @put_fields
+    %c0:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %id_v:i64 = call @sqlite::sqlite3_column_int64(%stmt, %c0)
+    %txt_p:i64 = call @sqlite::sqlite3_column_text(%stmt, %c1)
+    %txt_l:i64 = call @sqlite::sqlite3_column_bytes(%stmt, %c1)
+    %sc_v:i64 = call @sqlite::sqlite3_column_int64(%stmt, %c2)
+
+    %ia_p:i64 = str.ptr @j_item_a
+    %ia_l:i64 = str.len @j_item_a
+    %ok_a:bool = call @res::buf_push_bytes(%bb, %ia_p, %ia_l)
+    %ok_id:bool = call @res::buf_push_i64(%bb, %id_v)
+
+    %ib_p:i64 = str.ptr @j_item_b
+    %ib_l:i64 = str.len @j_item_b
+    %ok_b:bool = call @res::buf_push_bytes(%bb, %ib_p, %ib_l)
+    %ok_txt:bool = call @res::buf_push_bytes(%bb, %txt_p, %txt_l)
+
+    %ic_p:i64 = str.ptr @j_item_c
+    %ic_l:i64 = str.len @j_item_c
+    %ok_c:bool = call @res::buf_push_bytes(%bb, %ic_p, %ic_l)
+    %ok_sc:bool = call @res::buf_push_i64(%bb, %sc_v)
+
+    %id_p:i64 = str.ptr @j_item_d
+    %id_l:i64 = str.len @j_item_d
+    %ok_d:bool = call @res::buf_push_bytes(%bb, %id_p, %id_l)
+
+    %nn:i64 = add.i64 %n %c1
+    br @row_loop(%nn)
+  block @finish_json
+    %cl_p:i64 = str.ptr @j_close
+    %cl_l:i64 = str.len @j_close
+    %ok_cl:bool = call @res::buf_push_bytes(%bb, %cl_p, %cl_l)
+    %fin_rc:i64 = call @sqlite::sqlite3_finalize(%stmt)
+    ret.i64 %fin_rc
+  block @fail(%err:i64)
+    ret.i64 %err
+end
+
+pub fn @db_close(%st:i64) -> void eff[io]
+  block @entry
+    %db:i64 = field.load @DbState.db %st
+    %z:i64 = const.i64 0
+    %has:bool = ne.i64 %db %z
+    cbr %has @close_it @done
+  block @close_it
+    %rc:i64 = call @sqlite::sqlite3_close(%db)
+    field.store @DbState.db %st %z
+    br @done
+  block @done
+    ret.void
+end

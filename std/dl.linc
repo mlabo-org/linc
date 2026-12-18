@@ -1,0 +1,20 @@
+module std_dl
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @dlopen(%path:i64, %mode:i32) -> i64 as "_dlopen"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dlsym(%handle:i64, %sym:i64) -> i64 as "_dlsym"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dlclose(%handle:i64) -> i32 as "_dlclose"
+pub extern "/usr/lib/libSystem.B.dylib" fn @dlerror() -> i64 as "_dlerror"
+
+pub fn @dl_open_now(%path:i64) -> i64 eff[io]
+  block @entry
+    %mode:i64 = const.i64 2
+    %h:i64 = call @dlopen(%path, %mode)
+    ret.i64 %h
+end
+
+pub fn @dl_open_lazy(%path:i64) -> i64 eff[io]
+  block @entry
+    %mode:i64 = const.i64 1
+    %h:i64 = call @dlopen(%path, %mode)
+    ret.i64 %h
+end

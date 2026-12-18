@@ -1,0 +1,11 @@
+[package]
+name = "linc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+readme = "README.md"
+description = "Zero-dependency LLM-native flat-SSA compiler targeting Apple Silicon ARM64 Mach-O directly"
+
+[[bin]]
+name = "linc"
+path = "src/main.rs"

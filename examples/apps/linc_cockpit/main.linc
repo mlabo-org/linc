@@ -1,0 +1,1224 @@
+module linc_cockpit
+
+import "std/appkit.linc" as app
+import "std/cg.linc" as cg
+import "std/compression.linc" as comp
+import "std/dl.linc" as dl
+import "std/metal.linc" as mtl
+import "std/objc.linc" as objc
+import "std/result.linc" as res
+import "std/sqlite.linc" as sql
+import "std/str.linc" as s
+import "std/sys.linc" as sys
+import "std/webkit.linc" as wk
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_sched_timer(%cls:i64, %sel:i64, %ti:f64, %target:i64, %action:i64, %user:i64, %rep:bool) -> i64 as "_objc_msgSend"
+
+fn.type @PlugStrFn = () -> i64 eff[io]
+fn.type @PlugSampleFn = (%i:i64, %tick:i64) -> i64 eff[io]
+
+struct @CockpitState
+  app:i64
+  win:i64
+  wv:i64
+  timer:i64
+  db:i64
+  boot_ns:i64
+  pid:i64
+  kq_ok:i64
+  gpu_ok:i64
+  sql_ok:i64
+  gpu_ptr:i64
+  gpu_len:i64
+  res_ptr:i64
+  res_len:i64
+  fw_ptr:i64
+  fw_len:i64
+  plug_handle:i64
+  plug_fn_name:i64
+  plug_fn_color:i64
+  plug_fn_sample:i64
+  plug_idx:i64
+  swaps:i64
+  events:i64
+  ticks:i64
+  ui_ready:i64
+  smoke:i64
+end
+
+static @g_state_ptr:bytes[8]
+
+const @arg_smoke:str = "--smoke"
+const @app_name:str = "LincCockpit"
+const @win_title:str = "LINC COCKPIT — Native linc v1.2"
+const @win_del_cls:str = "LincCockpitWinDelegate"
+const @msg_handler_cls:str = "LincCockpitScriptHandler"
+const @timer_cls:str = "LincCockpitTimerTarget"
+const @handler_name:str = "cockpit"
+
+const @cls_nsobject:str = "NSObject"
+const @cls_nstimer:str = "NSTimer"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sel_on_tick:str = "onTick:"
+const @sel_sched_timer:str = "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"
+const @enc_void_obj:str = "v@:@"
+
+const @dir_frameworks:str = "Frameworks"
+const @file_index:str = "index.html"
+const @lib_wave_0:str = "libwave_harmonic.dylib"
+const @lib_wave_1:str = "libwave_pulse.dylib"
+const @lib_wave_2:str = "libwave_chaos.dylib"
+const @sym_plug_name:str = "plugin_name"
+const @sym_plug_color:str = "plugin_color"
+const @sym_plug_sample:str = "plugin_sample"
+
+const @s_unknown_gpu:str = "Unknown GPU"
+const @s_none_plug:str = "NO PLUGIN"
+const @s_default_color:str = "#38bdf8"
+
+const @sql_mem:str = ":memory:"
+const @sql_create:str = "CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, tag TEXT, msg TEXT);"
+const @sql_insert:str = "INSERT INTO events (tag, msg) VALUES (?1, ?2);"
+const @sql_count:str = "SELECT COUNT(*) FROM events;"
+
+const @cmd_ready:str = "ready"
+const @cmd_plug_0:str = "plugin:0"
+const @cmd_plug_1:str = "plugin:1"
+const @cmd_plug_2:str = "plugin:2"
+const @cmd_bench:str = "bench"
+const @cmd_ping:str = "ping"
+
+const @tag_boot:str = "BOOT"
+const @tag_swap:str = "SWAP"
+const @tag_bench:str = "BENCH"
+const @tag_ping:str = "PING"
+const @msg_boot:str = "LincCockpit online · dylib loaded"
+const @msg_swap:str = "dlclose -> dlopen plugin"
+const @msg_bench:str = "LZFSE/LZ4/ZLIB 8192B completed"
+const @msg_ping:str = "pong from native linc"
+const @msg_smoke:str = "smoke"
+
+const @bench_pat:str = "linc-cockpit|arm64-macho|telemetry|frame=0000|status=OK|zero-c|\n"
+
+const @js_state_0:str = "window.__lincState({\"gpu\":\""
+const @js_state_1:str = "\",\"pid\":"
+const @js_state_2:str = ",\"uptime_ms\":"
+const @js_state_3:str = ",\"sqlite_ver\":\""
+const @js_state_4:str = "\",\"events\":"
+const @js_state_5:str = ",\"swaps\":"
+const @js_state_6:str = ",\"plugin_idx\":"
+const @js_state_7:str = ",\"plugin_name\":\""
+const @js_state_8:str = "\",\"plugin_color\":\""
+const @js_state_9:str = "\",\"kq_ok\":"
+const @js_state_10:str = ",\"ticks\":"
+const @js_state_11:str = ",\"samples\":["
+const @js_state_12:str = "]});"
+
+const @js_bench_0:str = "window.__lincBench({raw:8192,lzfse_b:"
+const @js_bench_1:str = ",lzfse_us:"
+const @js_bench_2:str = ",lz4_b:"
+const @js_bench_3:str = ",lz4_us:"
+const @js_bench_4:str = ",zlib_b:"
+const @js_bench_5:str = ",zlib_us:"
+const @js_bench_6:str = "});"
+
+const @js_log_0:str = "window.__lincLog(\""
+const @js_log_1:str = "\",\""
+const @js_log_2:str = "\","
+const @js_log_3:str = ");"
+
+const @esc_quote:str = "\\\""
+const @esc_slash:str = "\\\\"
+const @esc_nl:str = "\\n"
+const @esc_cr:str = "\\r"
+const @esc_tab:str = "\\t"
+
+const @out_0:str = "cockpit_ok="
+const @out_1:str = " gpu_ok="
+const @out_2:str = " sql_ok="
+const @out_3:str = " kq_ok="
+const @out_4:str = " swap_ok="
+const @out_5:str = " comp_ok="
+const @out_6:str = " wv_ok="
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @load_state() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %gp:i64 = static.ptr @g_state_ptr
+    %st:i64 = mem.load.i64 %gp %z
+    ret.i64 %st
+end
+
+fn @init_state(%st:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    field.store @CockpitState.app %st %z
+    field.store @CockpitState.win %st %z
+    field.store @CockpitState.wv %st %z
+    field.store @CockpitState.timer %st %z
+    field.store @CockpitState.db %st %z
+    field.store @CockpitState.boot_ns %st %z
+    field.store @CockpitState.pid %st %z
+    field.store @CockpitState.kq_ok %st %z
+    field.store @CockpitState.gpu_ok %st %z
+    field.store @CockpitState.sql_ok %st %z
+    field.store @CockpitState.gpu_ptr %st %z
+    field.store @CockpitState.gpu_len %st %z
+    field.store @CockpitState.res_ptr %st %z
+    field.store @CockpitState.res_len %st %z
+    field.store @CockpitState.fw_ptr %st %z
+    field.store @CockpitState.fw_len %st %z
+    field.store @CockpitState.plug_handle %st %z
+    field.store @CockpitState.plug_fn_name %st %z
+    field.store @CockpitState.plug_fn_color %st %z
+    field.store @CockpitState.plug_fn_sample %st %z
+    field.store @CockpitState.plug_idx %st %z
+    field.store @CockpitState.swaps %st %z
+    field.store @CockpitState.events %st %z
+    field.store @CockpitState.ticks %st %z
+    field.store @CockpitState.ui_ready %st %z
+    field.store @CockpitState.smoke %st %z
+    ret.void
+end
+
+fn @copy_cstr_clamped(%dst:i64, %cap:i64, %src:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %has_cap:bool = gt.i64 %cap %z
+    cbr %has_cap @chk_src @ret_zero
+  block @chk_src
+    %has_src:bool = ne.i64 %src %z
+    cbr %has_src @do_copy @write_empty
+  block @do_copy
+    %slen:i64 = mem.cstr_len %src
+    %max_n:i64 = sub.i64 %cap %one
+    %too_long:bool = gt.i64 %slen %max_n
+    %n:i64 = select.i64 %too_long %max_n %slen
+    %ign:i64 = call @sys::c_memcpy(%dst, %src, %n)
+    mem.store.u8 %dst %n %z
+    ret.i64 %n
+  block @write_empty
+    mem.store.u8 %dst %z %z
+    ret.i64 %z
+  block @ret_zero
+    ret.i64 %z
+end
+
+fn @is_smoke_arg(%argc:i64) -> bool eff[io]
+  block @entry
+    %c1:i64 = const.i64 1
+    %has_arg:bool = gt.i64 %argc %c1
+    cbr %has_arg @check_arg @ret_false
+  block @check_arg
+    %a1:i64 = os.argv %c1
+    %a1_len:i64 = mem.cstr_len %a1
+    %want:i64 = str.ptr @arg_smoke
+    %want_len:i64 = str.len @arg_smoke
+    %eq_ok:bool = call @res::slice_eq(%a1, %a1_len, %want, %want_len)
+    ret.bool %eq_ok
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @alloc_init_obj(%cls:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %cls %z
+    cbr %ok @alloc @ret_nil
+  block @alloc
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw:i64 = call @objc::objc_msg0(%cls, %sel_a)
+    %si_p:i64 = str.ptr @sel_init
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %obj:i64 = call @objc::objc_msg0(%raw, %sel_i)
+    ret.i64 %obj
+  block @ret_nil
+    ret.i64 %z
+end
+
+fn @register_timer_class(%imp_tick:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @timer_cls
+    %existing:i64 = call @objc::objc_getClass(%cn)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_existing @create
+  block @ret_existing
+    ret.i64 %existing
+  block @create
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %ok_sup:bool = ne.i64 %sup %z
+    cbr %ok_sup @alloc_cls @ret_nil
+  block @alloc_cls
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cn, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @add_m @ret_nil
+  block @add_m
+    %sp:i64 = str.ptr @sel_on_tick
+    %sel:i64 = call @objc::sel_registerName(%sp)
+    %enc:i64 = str.ptr @enc_void_obj
+    %ok_m:bool = call @objc::class_addMethod(%cls, %sel, %imp_tick, %enc)
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
+end
+
+fn @buf_push_json_bytes(%bb:i64, %ptr:i64, %len:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %c_qt:i64 = const.i64 34
+    %c_bs:i64 = const.i64 92
+    %c_nl:i64 = const.i64 10
+    %c_cr:i64 = const.i64 13
+    %c_tb:i64 = const.i64 9
+    %c_sp:i64 = const.i64 32
+    %c2:i64 = const.i64 2
+    %ok_p:bool = ne.i64 %ptr %z
+    cbr %ok_p @loop(%z) @done
+  block @loop(%i:i64)
+    %fin:bool = ge.i64 %i %len
+    cbr %fin @done @step
+  block @step
+    %ch:i64 = mem.load.u8 %ptr %i
+    %ni:i64 = add.i64 %i %one
+    %is_qt:bool = eq.i64 %ch %c_qt
+    cbr %is_qt @emit_qt @chk_bs(%ch, %ni)
+  block @emit_qt
+    %eq_p:i64 = str.ptr @esc_quote
+    %b0:bool = call @res::buf_push_bytes(%bb, %eq_p, %c2)
+    br @loop(%ni)
+  block @chk_bs(%ch1:i64, %ni1:i64)
+    %is_bs:bool = eq.i64 %ch1 %c_bs
+    cbr %is_bs @emit_bs(%ni1) @chk_nl(%ch1, %ni1)
+  block @emit_bs(%ni2:i64)
+    %eb_p:i64 = str.ptr @esc_slash
+    %b1:bool = call @res::buf_push_bytes(%bb, %eb_p, %c2)
+    br @loop(%ni2)
+  block @chk_nl(%ch2:i64, %ni3:i64)
+    %is_nl:bool = eq.i64 %ch2 %c_nl
+    cbr %is_nl @emit_nl(%ni3) @chk_cr(%ch2, %ni3)
+  block @emit_nl(%ni4:i64)
+    %en_p:i64 = str.ptr @esc_nl
+    %b2:bool = call @res::buf_push_bytes(%bb, %en_p, %c2)
+    br @loop(%ni4)
+  block @chk_cr(%ch3:i64, %ni5:i64)
+    %is_cr:bool = eq.i64 %ch3 %c_cr
+    cbr %is_cr @emit_cr(%ni5) @chk_tb(%ch3, %ni5)
+  block @emit_cr(%ni6:i64)
+    %er_p:i64 = str.ptr @esc_cr
+    %b3:bool = call @res::buf_push_bytes(%bb, %er_p, %c2)
+    br @loop(%ni6)
+  block @chk_tb(%ch4:i64, %ni7:i64)
+    %is_tb:bool = eq.i64 %ch4 %c_tb
+    cbr %is_tb @emit_tb(%ni7) @chk_ctl(%ch4, %ni7)
+  block @emit_tb(%ni8:i64)
+    %et_p:i64 = str.ptr @esc_tab
+    %b4:bool = call @res::buf_push_bytes(%bb, %et_p, %c2)
+    br @loop(%ni8)
+  block @chk_ctl(%ch5:i64, %ni9:i64)
+    %is_ctl:bool = lt.i64 %ch5 %c_sp
+    %out_ch:i64 = select.i64 %is_ctl %c_sp %ch5
+    %b5:bool = call @res::buf_push_u8(%bb, %out_ch)
+    br @loop(%ni9)
+  block @done
+    ret.void
+end
+
+fn @buf_push_json_cstr(%bb:i64, %cstr:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %cstr %z
+    cbr %ok @emit @done
+  block @emit
+    %len:i64 = mem.cstr_len %cstr
+    call.void @buf_push_json_bytes(%bb, %cstr, %len)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @unload_plugin(%st:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %h:i64 = field.load @CockpitState.plug_handle %st
+    %has_h:bool = ne.i64 %h %z
+    cbr %has_h @do_close @ret_none
+  block @do_close
+    %rc:i64 = call @dl::dlclose(%h)
+    field.store @CockpitState.plug_handle %st %z
+    field.store @CockpitState.plug_fn_name %st %z
+    field.store @CockpitState.plug_fn_color %st %z
+    field.store @CockpitState.plug_fn_sample %st %z
+    ret.i64 %one
+  block @ret_none
+    ret.i64 %z
+end
+
+fn @load_plugin(%st:i64, %idx:i64) -> i64 eff[io]
+  block @entry
+    %p_raw:i64 = stack.alloc 1024 8
+    %p_bb:i64 = stack.alloc.struct @res::ByteBuf
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %cap:i64 = const.i64 1024
+    %fw_ptr:i64 = field.load @CockpitState.fw_ptr %st
+    %fw_len:i64 = field.load @CockpitState.fw_len %st
+    %has_fw:bool = gt.i64 %fw_len %z
+    cbr %has_fw @pick_lib @fail
+  block @pick_lib
+    %is_1:bool = eq.i64 %idx %c1
+    cbr %is_1 @use_1 @chk_2
+  block @chk_2
+    %is_2:bool = eq.i64 %idx %c2
+    cbr %is_2 @use_2 @use_0
+  block @use_0
+    %n0:i64 = str.ptr @lib_wave_0
+    %l0:i64 = str.len @lib_wave_0
+    br @open_lib(%z, %n0, %l0)
+  block @use_1
+    %n1:i64 = str.ptr @lib_wave_1
+    %l1:i64 = str.len @lib_wave_1
+    br @open_lib(%c1, %n1, %l1)
+  block @use_2
+    %n2:i64 = str.ptr @lib_wave_2
+    %l2:i64 = str.len @lib_wave_2
+    br @open_lib(%c2, %n2, %l2)
+  block @open_lib(%norm_idx:i64, %lib_p:i64, %lib_l:i64)
+    call.void @res::buf_init(%p_bb, %p_raw, %cap)
+    %jok:bool = call @s::path_join(%p_bb, %fw_ptr, %fw_len, %lib_p, %lib_l)
+    %nok:bool = call @res::buf_terminate_nul(%p_bb)
+    %pok:bool = and.bool %jok %nok
+    cbr %pok @do_swap @fail
+  block @do_swap
+    %was_loaded:i64 = call @unload_plugin(%st)
+    %h:i64 = call @dl::dl_open_now(%p_raw)
+    %h_ok:bool = ne.i64 %h %z
+    cbr %h_ok @resolve_syms @fail
+  block @resolve_syms
+    %sn:i64 = str.ptr @sym_plug_name
+    %sc:i64 = str.ptr @sym_plug_color
+    %ss:i64 = str.ptr @sym_plug_sample
+    %fn_n:i64 = call @dl::dlsym(%h, %sn)
+    %fn_c:i64 = call @dl::dlsym(%h, %sc)
+    %fn_s:i64 = call @dl::dlsym(%h, %ss)
+    %ok_n:bool = ne.i64 %fn_n %z
+    %ok_c:bool = ne.i64 %fn_c %z
+    %ok_s:bool = ne.i64 %fn_s %z
+    %ok_nc:bool = and.bool %ok_n %ok_c
+    %ok_all:bool = and.bool %ok_nc %ok_s
+    cbr %ok_all @commit @close_bad
+  block @commit
+    field.store @CockpitState.plug_handle %st %h
+    field.store @CockpitState.plug_fn_name %st %fn_n
+    field.store @CockpitState.plug_fn_color %st %fn_c
+    field.store @CockpitState.plug_fn_sample %st %fn_s
+    field.store @CockpitState.plug_idx %st %norm_idx
+    %did_swap:bool = ne.i64 %was_loaded %z
+    cbr %did_swap @inc_swap @ret_ok
+  block @inc_swap
+    %prev:i64 = field.load @CockpitState.swaps %st
+    %next:i64 = add.i64 %prev %c1
+    field.store @CockpitState.swaps %st %next
+    br @ret_ok
+  block @ret_ok
+    ret.i64 %c1
+  block @close_bad
+    %rc_b:i64 = call @dl::dlclose(%h)
+    br @fail
+  block @fail
+    ret.i64 %z
+end
+
+fn @db_init(%st:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %db_slot:i64 = field.ptr @CockpitState.db %st
+    %mp:i64 = str.ptr @sql_mem
+    %rc0:i64 = call @sql::sqlite3_open(%mp, %db_slot)
+    %ok0:bool = eq.i64 %rc0 %z
+    cbr %ok0 @create_tbl @fail
+  block @create_tbl
+    %db:i64 = field.load @CockpitState.db %st
+    %cs:i64 = str.ptr @sql_create
+    %rc1:i64 = call @sql::sqlite3_exec(%db, %cs, %z, %z, %z)
+    %ok1:bool = eq.i64 %rc1 %z
+    cbr %ok1 @ok @fail
+  block @ok
+    field.store @CockpitState.sql_ok %st %c1
+    ret.void
+  block @fail
+    field.store @CockpitState.sql_ok %st %z
+    ret.void
+end
+
+fn @db_count_events(%st:i64) -> i64 eff[io]
+  block @entry
+    %stmt_slot:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %neg1:i64 = const.i64 -1
+    %row_code:i64 = const.i64 100
+    %db:i64 = field.load @CockpitState.db %st
+    %has_db:bool = ne.i64 %db %z
+    cbr %has_db @prep @ret_err
+  block @prep
+    %qs:i64 = str.ptr @sql_count
+    %rc:i64 = call @sql::sqlite3_prepare_v2(%db, %qs, %neg1, %stmt_slot, %z)
+    %ok:bool = eq.i64 %rc %z
+    cbr %ok @step @ret_err
+  block @step
+    %stmt:i64 = mem.load.i64 %stmt_slot %z
+    %src:i64 = call @sql::sqlite3_step(%stmt)
+    %has_row:bool = eq.i64 %src %row_code
+    cbr %has_row @read_col @fin_err
+  block @read_col
+    %cnt:i64 = call @sql::sqlite3_column_int64(%stmt, %z)
+    %fr:i64 = call @sql::sqlite3_finalize(%stmt)
+    ret.i64 %cnt
+  block @fin_err
+    %fr2:i64 = call @sql::sqlite3_finalize(%stmt)
+    br @ret_err
+  block @ret_err
+    ret.i64 %neg1
+end
+
+fn @log_event(%st:i64, %tag_cstr:i64, %msg_cstr:i64) -> i64 eff[io]
+  block @entry
+    %stmt_slot:i64 = stack.alloc 8 8
+    %raw:i64 = stack.alloc 1024 8
+    %bb:i64 = stack.alloc.struct @res::ByteBuf
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %neg1:i64 = const.i64 -1
+    %cap:i64 = const.i64 1024
+    %db:i64 = field.load @CockpitState.db %st
+    %has_db:bool = ne.i64 %db %z
+    cbr %has_db @prep_ins @bump_cnt
+  block @prep_ins
+    %isql:i64 = str.ptr @sql_insert
+    %rc:i64 = call @sql::sqlite3_prepare_v2(%db, %isql, %neg1, %stmt_slot, %z)
+    %ok:bool = eq.i64 %rc %z
+    cbr %ok @bind_run @bump_cnt
+  block @bind_run
+    %stmt:i64 = mem.load.i64 %stmt_slot %z
+    %has_s:bool = ne.i64 %stmt %z
+    cbr %has_s @do_bind @bump_cnt
+  block @do_bind
+    %r1:i64 = call @sql::sqlite3_bind_text(%stmt, %c1, %tag_cstr, %neg1, %z)
+    %r2:i64 = call @sql::sqlite3_bind_text(%stmt, %c2, %msg_cstr, %neg1, %z)
+    %r3:i64 = call @sql::sqlite3_step(%stmt)
+    %r4:i64 = call @sql::sqlite3_finalize(%stmt)
+    br @bump_cnt
+  block @bump_cnt
+    %prev:i64 = field.load @CockpitState.events %st
+    %id:i64 = add.i64 %prev %c1
+    field.store @CockpitState.events %st %id
+    %smoke:i64 = field.load @CockpitState.smoke %st
+    %wv:i64 = field.load @CockpitState.wv %st
+    %ready:i64 = field.load @CockpitState.ui_ready %st
+    %is_live:bool = eq.i64 %smoke %z
+    %has_wv:bool = ne.i64 %wv %z
+    %is_rdy:bool = ne.i64 %ready %z
+    %c_a:bool = and.bool %is_live %has_wv
+    %c_b:bool = and.bool %c_a %is_rdy
+    cbr %c_b @send_js @done
+  block @send_js
+    call.void @res::buf_init(%bb, %raw, %cap)
+    %p0:i64 = str.ptr @js_log_0
+    %l0:i64 = str.len @js_log_0
+    %k0:bool = call @res::buf_push_bytes(%bb, %p0, %l0)
+    call.void @buf_push_json_cstr(%bb, %tag_cstr)
+    %p1:i64 = str.ptr @js_log_1
+    %l1:i64 = str.len @js_log_1
+    %k1:bool = call @res::buf_push_bytes(%bb, %p1, %l1)
+    call.void @buf_push_json_cstr(%bb, %msg_cstr)
+    %p2:i64 = str.ptr @js_log_2
+    %l2:i64 = str.len @js_log_2
+    %k2:bool = call @res::buf_push_bytes(%bb, %p2, %l2)
+    %k3:bool = call @res::buf_push_i64(%bb, %id)
+    %p3:i64 = str.ptr @js_log_3
+    %l3:i64 = str.len @js_log_3
+    %k4:bool = call @res::buf_push_bytes(%bb, %p3, %l3)
+    %kn:bool = call @res::buf_terminate_nul(%bb)
+    cbr %kn @eval_it @done
+  block @eval_it
+    call.void @wk::wk_eval_js(%wv, %raw, %z)
+    br @done
+  block @done
+    ret.i64 %id
+end
+
+fn @run_compression_bench(%st:i64) -> i64 eff[io]
+  block @entry
+    %raw_js:i64 = stack.alloc 512 8
+    %bb:i64 = stack.alloc.struct @res::ByteBuf
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %src_sz:i64 = const.i64 8192
+    %dst_sz:i64 = const.i64 16384
+    %src:i64 = mem.alloc %src_sz
+    %dst:i64 = mem.alloc %dst_sz
+    %ok_s:bool = ne.i64 %src %z
+    %ok_d:bool = ne.i64 %dst %z
+    %ok_m:bool = and.bool %ok_s %ok_d
+    cbr %ok_m @fill_init @cleanup_fail
+  block @fill_init
+    %pat_p:i64 = str.ptr @bench_pat
+    %pat_l:i64 = str.len @bench_pat
+    %has_pat:bool = gt.i64 %pat_l %z
+    cbr %has_pat @fill_loop(%z, %z) @cleanup_fail
+  block @fill_loop(%off:i64, %row:i64)
+    %fin:bool = ge.i64 %off %src_sz
+    cbr %fin @measure @fill_step
+  block @fill_step
+    %rem:i64 = sub.i64 %src_sz %off
+    %less:bool = lt.i64 %rem %pat_l
+    %chunk:i64 = select.i64 %less %rem %pat_l
+    %dst_p:i64 = add.i64 %src %off
+    %ign:i64 = call @sys::c_memcpy(%dst_p, %pat_p, %chunk)
+    %ten:i64 = const.i64 10
+    %c48:i64 = const.i64 48
+    %c44:i64 = const.i64 44
+    %can_tweak:bool = gt.i64 %chunk %c44
+    cbr %can_tweak @tweak_digit @fill_next
+  block @tweak_digit
+    %d:i64 = rem.i64 %row %ten
+    %ch:i64 = add.i64 %c48 %d
+    %pos:i64 = add.i64 %off %c44
+    mem.store.u8 %src %pos %ch
+    br @fill_next
+  block @fill_next
+    %noff:i64 = add.i64 %off %chunk
+    %nrow:i64 = add.i64 %row %c1
+    br @fill_loop(%noff, %nrow)
+  block @measure
+    %k1000:i64 = const.i64 1000
+    %t0:i64 = call @sys::sys_uptime_ns()
+    %lzfse_b:i64 = call @comp::compress_lzfse(%dst, %dst_sz, %src, %src_sz)
+    %t1:i64 = call @sys::sys_uptime_ns()
+    %d0:i64 = sub.i64 %t1 %t0
+    %lzfse_us:i64 = div.i64 %d0 %k1000
+
+    %t2:i64 = call @sys::sys_uptime_ns()
+    %lz4_b:i64 = call @comp::compress_lz4(%dst, %dst_sz, %src, %src_sz)
+    %t3:i64 = call @sys::sys_uptime_ns()
+    %d1:i64 = sub.i64 %t3 %t2
+    %lz4_us:i64 = div.i64 %d1 %k1000
+
+    %t4:i64 = call @sys::sys_uptime_ns()
+    %zlib_b:i64 = call @comp::compress_zlib(%dst, %dst_sz, %src, %src_sz)
+    %t5:i64 = call @sys::sys_uptime_ns()
+    %d2:i64 = sub.i64 %t5 %t4
+    %zlib_us:i64 = div.i64 %d2 %k1000
+
+    mem.free %src %src_sz
+    mem.free %dst %dst_sz
+
+    %ok0:bool = gt.i64 %lzfse_b %z
+    %ok1:bool = gt.i64 %lz4_b %z
+    %ok2:bool = gt.i64 %zlib_b %z
+    %lt0:bool = lt.i64 %lzfse_b %src_sz
+    %lt1:bool = lt.i64 %lz4_b %src_sz
+    %lt2:bool = lt.i64 %zlib_b %src_sz
+    %a0:bool = and.bool %ok0 %ok1
+    %a1:bool = and.bool %a0 %ok2
+    %a2:bool = and.bool %lt0 %lt1
+    %a3:bool = and.bool %a2 %lt2
+    %all_ok:bool = and.bool %a1 %a3
+    %ret_v:i64 = call @b2i(%all_ok)
+
+    %smoke:i64 = field.load @CockpitState.smoke %st
+    %wv:i64 = field.load @CockpitState.wv %st
+    %ready:i64 = field.load @CockpitState.ui_ready %st
+    %is_live:bool = eq.i64 %smoke %z
+    %has_wv:bool = ne.i64 %wv %z
+    %is_rdy:bool = ne.i64 %ready %z
+    %sa:bool = and.bool %is_live %has_wv
+    %sb:bool = and.bool %sa %is_rdy
+    cbr %sb @send_js @done
+  block @send_js
+    %cap:i64 = const.i64 512
+    call.void @res::buf_init(%bb, %raw_js, %cap)
+    %p0:i64 = str.ptr @js_bench_0
+    %l0:i64 = str.len @js_bench_0
+    %b0:bool = call @res::buf_push_bytes(%bb, %p0, %l0)
+    %b1:bool = call @res::buf_push_i64(%bb, %lzfse_b)
+    %p1:i64 = str.ptr @js_bench_1
+    %l1:i64 = str.len @js_bench_1
+    %b2:bool = call @res::buf_push_bytes(%bb, %p1, %l1)
+    %b3:bool = call @res::buf_push_i64(%bb, %lzfse_us)
+    %p2:i64 = str.ptr @js_bench_2
+    %l2:i64 = str.len @js_bench_2
+    %b4:bool = call @res::buf_push_bytes(%bb, %p2, %l2)
+    %b5:bool = call @res::buf_push_i64(%bb, %lz4_b)
+    %p3:i64 = str.ptr @js_bench_3
+    %l3:i64 = str.len @js_bench_3
+    %b6:bool = call @res::buf_push_bytes(%bb, %p3, %l3)
+    %b7:bool = call @res::buf_push_i64(%bb, %lz4_us)
+    %p4:i64 = str.ptr @js_bench_4
+    %l4:i64 = str.len @js_bench_4
+    %b8:bool = call @res::buf_push_bytes(%bb, %p4, %l4)
+    %b9:bool = call @res::buf_push_i64(%bb, %zlib_b)
+    %p5:i64 = str.ptr @js_bench_5
+    %l5:i64 = str.len @js_bench_5
+    %b10:bool = call @res::buf_push_bytes(%bb, %p5, %l5)
+    %b11:bool = call @res::buf_push_i64(%bb, %zlib_us)
+    %p6:i64 = str.ptr @js_bench_6
+    %l6:i64 = str.len @js_bench_6
+    %b12:bool = call @res::buf_push_bytes(%bb, %p6, %l6)
+    %bn:bool = call @res::buf_terminate_nul(%bb)
+    cbr %bn @eval_it @done
+  block @eval_it
+    call.void @wk::wk_eval_js(%wv, %raw_js, %z)
+    br @done
+  block @done
+    ret.i64 %ret_v
+  block @cleanup_fail
+    cbr %ok_s @free_s @chk_free_d
+  block @free_s
+    mem.free %src %src_sz
+    br @chk_free_d
+  block @chk_free_d
+    cbr %ok_d @free_d @ret_fail
+  block @free_d
+    mem.free %dst %dst_sz
+    br @ret_fail
+  block @ret_fail
+    ret.i64 %z
+end
+
+fn @push_state(%st:i64) -> void eff[io]
+  block @entry
+    %raw:i64 = stack.alloc 2048 8
+    %bb:i64 = stack.alloc.struct @res::ByteBuf
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %cap:i64 = const.i64 2048
+    %smoke:i64 = field.load @CockpitState.smoke %st
+    %wv:i64 = field.load @CockpitState.wv %st
+    %ready:i64 = field.load @CockpitState.ui_ready %st
+    %is_live:bool = eq.i64 %smoke %z
+    %has_wv:bool = ne.i64 %wv %z
+    %is_rdy:bool = ne.i64 %ready %z
+    %ca:bool = and.bool %is_live %has_wv
+    %cb:bool = and.bool %ca %is_rdy
+    cbr %cb @build @done
+  block @build
+    %now_ns:i64 = call @sys::sys_uptime_ns()
+    %boot_ns:i64 = field.load @CockpitState.boot_ns %st
+    %dt_ns:i64 = sub.i64 %now_ns %boot_ns
+    %k1m:i64 = const.i64 1000000
+    %uptime_ms:i64 = div.i64 %dt_ns %k1m
+
+    %gpu_ptr:i64 = field.load @CockpitState.gpu_ptr %st
+    %gpu_len:i64 = field.load @CockpitState.gpu_len %st
+    %pid:i64 = field.load @CockpitState.pid %st
+    %sql_ver:i64 = call @sql::sqlite3_libversion()
+    %events:i64 = field.load @CockpitState.events %st
+    %swaps:i64 = field.load @CockpitState.swaps %st
+    %pidx:i64 = field.load @CockpitState.plug_idx %st
+    %kq_ok:i64 = field.load @CockpitState.kq_ok %st
+    %ticks:i64 = field.load @CockpitState.ticks %st
+    %fn_n:i64 = field.load @CockpitState.plug_fn_name %st
+    %fn_c:i64 = field.load @CockpitState.plug_fn_color %st
+    %fn_s:i64 = field.load @CockpitState.plug_fn_sample %st
+
+    %has_n:bool = ne.i64 %fn_n %z
+    cbr %has_n @call_name @def_name
+  block @call_name
+    %pn1:i64 = call.ptr @PlugStrFn %fn_n()
+    br @got_name(%pn1)
+  block @def_name
+    %pn0:i64 = str.ptr @s_none_plug
+    br @got_name(%pn0)
+  block @got_name(%pname:i64)
+    %has_c:bool = ne.i64 %fn_c %z
+    cbr %has_c @call_color @def_color
+  block @call_color
+    %pc1:i64 = call.ptr @PlugStrFn %fn_c()
+    br @got_color(%pc1)
+  block @def_color
+    %pc0:i64 = str.ptr @s_default_color
+    br @got_color(%pc0)
+  block @got_color(%pcolor:i64)
+    call.void @res::buf_init(%bb, %raw, %cap)
+
+    %p0:i64 = str.ptr @js_state_0
+    %l0:i64 = str.len @js_state_0
+    %k0:bool = call @res::buf_push_bytes(%bb, %p0, %l0)
+    call.void @buf_push_json_bytes(%bb, %gpu_ptr, %gpu_len)
+
+    %p1:i64 = str.ptr @js_state_1
+    %l1:i64 = str.len @js_state_1
+    %k1:bool = call @res::buf_push_bytes(%bb, %p1, %l1)
+    %v1:bool = call @res::buf_push_i64(%bb, %pid)
+
+    %p2:i64 = str.ptr @js_state_2
+    %l2:i64 = str.len @js_state_2
+    %k2:bool = call @res::buf_push_bytes(%bb, %p2, %l2)
+    %v2:bool = call @res::buf_push_i64(%bb, %uptime_ms)
+
+    %p3:i64 = str.ptr @js_state_3
+    %l3:i64 = str.len @js_state_3
+    %k3:bool = call @res::buf_push_bytes(%bb, %p3, %l3)
+    call.void @buf_push_json_cstr(%bb, %sql_ver)
+
+    %p4:i64 = str.ptr @js_state_4
+    %l4:i64 = str.len @js_state_4
+    %k4:bool = call @res::buf_push_bytes(%bb, %p4, %l4)
+    %v4:bool = call @res::buf_push_i64(%bb, %events)
+
+    %p5:i64 = str.ptr @js_state_5
+    %l5:i64 = str.len @js_state_5
+    %k5:bool = call @res::buf_push_bytes(%bb, %p5, %l5)
+    %v5:bool = call @res::buf_push_i64(%bb, %swaps)
+
+    %p6:i64 = str.ptr @js_state_6
+    %l6:i64 = str.len @js_state_6
+    %k6:bool = call @res::buf_push_bytes(%bb, %p6, %l6)
+    %v6:bool = call @res::buf_push_i64(%bb, %pidx)
+
+    %p7:i64 = str.ptr @js_state_7
+    %l7:i64 = str.len @js_state_7
+    %k7:bool = call @res::buf_push_bytes(%bb, %p7, %l7)
+    call.void @buf_push_json_cstr(%bb, %pname)
+
+    %p8:i64 = str.ptr @js_state_8
+    %l8:i64 = str.len @js_state_8
+    %k8:bool = call @res::buf_push_bytes(%bb, %p8, %l8)
+    call.void @buf_push_json_cstr(%bb, %pcolor)
+
+    %p9:i64 = str.ptr @js_state_9
+    %l9:i64 = str.len @js_state_9
+    %k9:bool = call @res::buf_push_bytes(%bb, %p9, %l9)
+    %v9:bool = call @res::buf_push_i64(%bb, %kq_ok)
+
+    %p10:i64 = str.ptr @js_state_10
+    %l10:i64 = str.len @js_state_10
+    %k10:bool = call @res::buf_push_bytes(%bb, %p10, %l10)
+    %v10:bool = call @res::buf_push_i64(%bb, %ticks)
+
+    %p11:i64 = str.ptr @js_state_11
+    %l11:i64 = str.len @js_state_11
+    %k11:bool = call @res::buf_push_bytes(%bb, %p11, %l11)
+
+    %c64:i64 = const.i64 64
+    %c44:i64 = const.i64 44
+    %c500:i64 = const.i64 500
+    %has_s:bool = ne.i64 %fn_s %z
+    br @s_loop(%z)
+  block @s_loop(%i:i64)
+    %fin:bool = ge.i64 %i %c64
+    cbr %fin @s_end @s_comma
+  block @s_comma
+    %need_c:bool = gt.i64 %i %z
+    cbr %need_c @emit_c @s_eval
+  block @emit_c
+    %kc:bool = call @res::buf_push_u8(%bb, %c44)
+    br @s_eval
+  block @s_eval
+    cbr %has_s @call_s @def_s
+  block @call_s
+    %sv1:i64 = call.ptr @PlugSampleFn %fn_s(%i, %ticks)
+    br @emit_s(%sv1)
+  block @def_s
+    br @emit_s(%c500)
+  block @emit_s(%sv:i64)
+    %ks:bool = call @res::buf_push_i64(%bb, %sv)
+    %ni:i64 = add.i64 %i %c1
+    br @s_loop(%ni)
+  block @s_end
+    %p12:i64 = str.ptr @js_state_12
+    %l12:i64 = str.len @js_state_12
+    %k12:bool = call @res::buf_push_bytes(%bb, %p12, %l12)
+    %kn:bool = call @res::buf_terminate_nul(%bb)
+    cbr %kn @eval_it @done
+  block @eval_it
+    call.void @wk::wk_eval_js(%wv, %raw, %z)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_window_will_close(%self:i64, %cmd:i64, %note:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %st:i64 = call @load_state()
+    %has_st:bool = ne.i64 %st %z
+    cbr %has_st @chk_app @done
+  block @chk_app
+    %app_obj:i64 = field.load @CockpitState.app %st
+    %has_app:bool = ne.i64 %app_obj %z
+    cbr %has_app @term @done
+  block @term
+    call.void @app::app_terminate(%app_obj)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_tick(%self:i64, %cmd:i64, %timer:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %st:i64 = call @load_state()
+    %has_st:bool = ne.i64 %st %z
+    cbr %has_st @chk_rdy @done
+  block @chk_rdy
+    %rdy:i64 = field.load @CockpitState.ui_ready %st
+    %is_rdy:bool = ne.i64 %rdy %z
+    cbr %is_rdy @tick @done
+  block @tick
+    %prev:i64 = field.load @CockpitState.ticks %st
+    %next:i64 = add.i64 %prev %c1
+    field.store @CockpitState.ticks %st %next
+    call.void @push_state(%st)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_script_message(%self:i64, %cmd:i64, %ucc:i64, %msg:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %st:i64 = call @load_state()
+    %has_st:bool = ne.i64 %st %z
+    cbr %has_st @read_msg @done
+  block @read_msg
+    %u8:i64 = call @wk::wk_message_body_utf8(%msg)
+    %has_u8:bool = ne.i64 %u8 %z
+    cbr %has_u8 @dispatch @done
+  block @dispatch
+    %len:i64 = mem.cstr_len %u8
+    %rp:i64 = str.ptr @cmd_ready
+    %rl:i64 = str.len @cmd_ready
+    %is_r:bool = call @res::slice_eq(%u8, %len, %rp, %rl)
+    cbr %is_r @do_ready @chk_p0
+  block @do_ready
+    field.store @CockpitState.ui_ready %st %c1
+    call.void @push_state(%st)
+    %tb:i64 = str.ptr @tag_boot
+    %mb:i64 = str.ptr @msg_boot
+    %id0:i64 = call @log_event(%st, %tb, %mb)
+    br @done
+  block @chk_p0
+    %p0:i64 = str.ptr @cmd_plug_0
+    %l0:i64 = str.len @cmd_plug_0
+    %is_0:bool = call @res::slice_eq(%u8, %len, %p0, %l0)
+    cbr %is_0 @do_plug(%z) @chk_p1
+  block @chk_p1
+    %p1:i64 = str.ptr @cmd_plug_1
+    %l1:i64 = str.len @cmd_plug_1
+    %is_1:bool = call @res::slice_eq(%u8, %len, %p1, %l1)
+    cbr %is_1 @do_plug(%c1) @chk_p2
+  block @chk_p2
+    %p2:i64 = str.ptr @cmd_plug_2
+    %l2:i64 = str.len @cmd_plug_2
+    %is_2:bool = call @res::slice_eq(%u8, %len, %p2, %l2)
+    cbr %is_2 @do_plug(%c2) @chk_bench
+  block @do_plug(%idx:i64)
+    %lok:i64 = call @load_plugin(%st, %idx)
+    call.void @push_state(%st)
+    %ts:i64 = str.ptr @tag_swap
+    %ms:i64 = str.ptr @msg_swap
+    %id1:i64 = call @log_event(%st, %ts, %ms)
+    br @done
+  block @chk_bench
+    %bp:i64 = str.ptr @cmd_bench
+    %bl:i64 = str.len @cmd_bench
+    %is_b:bool = call @res::slice_eq(%u8, %len, %bp, %bl)
+    cbr %is_b @do_bench @chk_ping
+  block @do_bench
+    %bok:i64 = call @run_compression_bench(%st)
+    %tbe:i64 = str.ptr @tag_bench
+    %mbe:i64 = str.ptr @msg_bench
+    %id2:i64 = call @log_event(%st, %tbe, %mbe)
+    call.void @push_state(%st)
+    br @done
+  block @chk_ping
+    %pp:i64 = str.ptr @cmd_ping
+    %pl:i64 = str.len @cmd_ping
+    %is_p:bool = call @res::slice_eq(%u8, %len, %pp, %pl)
+    cbr %is_p @do_ping @done
+  block @do_ping
+    %tpi:i64 = str.ptr @tag_ping
+    %mpi:i64 = str.ptr @msg_ping
+    %id3:i64 = call @log_event(%st, %tpi, %mpi)
+    call.void @push_state(%st)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %st:i64 = stack.alloc.struct @CockpitState
+    %gpu_raw:i64 = stack.alloc 128 8
+    %res_raw:i64 = stack.alloc 1024 8
+    %fw_raw:i64 = stack.alloc 1024 8
+    %idx_raw:i64 = stack.alloc 1024 8
+    %fw_bb:i64 = stack.alloc.struct @res::ByteBuf
+    %idx_bb:i64 = stack.alloc.struct @res::ByteBuf
+    %frame:i64 = stack.alloc.struct @cg::CGRect
+
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c128:i64 = const.i64 128
+    %c1024:i64 = const.i64 1024
+    %c1000:i64 = const.i64 1000
+
+    %argc:i64 = os.argc
+    %smoke_b:bool = call @is_smoke_arg(%argc)
+    %smoke_i:i64 = call @b2i(%smoke_b)
+
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+
+    call.void @init_state(%st)
+    %gp:i64 = static.ptr @g_state_ptr
+    mem.store.i64 %gp %z %st
+    field.store @CockpitState.smoke %st %smoke_i
+    %boot_ns:i64 = call @sys::sys_uptime_ns()
+    field.store @CockpitState.boot_ns %st %boot_ns
+    %pid:i64 = call @sys::c_getpid()
+    field.store @CockpitState.pid %st %pid
+
+    # Check kqueue once at startup
+    %kq:i64 = call @sys::kqueue()
+    %kq_good:bool = ge.i64 %kq %z
+    cbr %kq_good @kq_close @after_kq
+  block @kq_close
+    %krc:i64 = call @sys::c_close(%kq)
+    field.store @CockpitState.kq_ok %st %c1
+    br @after_kq
+  block @after_kq
+    # Cache Metal default GPU name once at startup
+    %dev:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %has_dev:bool = ne.i64 %dev %z
+    cbr %has_dev @read_gpu @fallback_gpu
+  block @read_gpu
+    %gn:i64 = call @mtl::mtl_device_name_utf8(%dev)
+    %gl:i64 = call @copy_cstr_clamped(%gpu_raw, %c128, %gn)
+    call.void @objc::objc_release(%dev)
+    field.store @CockpitState.gpu_ptr %st %gpu_raw
+    field.store @CockpitState.gpu_len %st %gl
+    %gl_ok:bool = gt.i64 %gl %z
+    %gi:i64 = call @b2i(%gl_ok)
+    field.store @CockpitState.gpu_ok %st %gi
+    br @after_gpu
+  block @fallback_gpu
+    %ug:i64 = str.ptr @s_unknown_gpu
+    %ugl:i64 = call @copy_cstr_clamped(%gpu_raw, %c128, %ug)
+    field.store @CockpitState.gpu_ptr %st %gpu_raw
+    field.store @CockpitState.gpu_len %st %ugl
+    br @after_gpu
+  block @after_gpu
+    call.void @db_init(%st)
+
+    %app_obj:i64 = call @app::app_shared()
+    field.store @CockpitState.app %st %app_obj
+    %pol_ok:bool = call @app::app_set_activation_policy(%app_obj, %z)
+    %an_p:i64 = str.ptr @app_name
+    %menu:i64 = call @app::app_setup_standard_menu(%app_obj, %an_p)
+
+    # Resolve bundle Resources, Frameworks, and index.html
+    mem.store.u8 %res_raw %z %z
+    mem.store.u8 %fw_raw %z %z
+    mem.store.u8 %idx_raw %z %z
+    %rp:i64 = call @app::app_bundle_resource_path_utf8()
+    %rl:i64 = call @copy_cstr_clamped(%res_raw, %c1024, %rp)
+    field.store @CockpitState.res_ptr %st %res_raw
+    field.store @CockpitState.res_len %st %rl
+    %has_res:bool = gt.i64 %rl %z
+    cbr %has_res @build_paths @after_paths(%z)
+  block @build_paths
+    %parent_len:i64 = call @s::path_dirname_len(%res_raw, %rl)
+    call.void @res::buf_init(%fw_bb, %fw_raw, %c1024)
+    %fwn_p:i64 = str.ptr @dir_frameworks
+    %fwn_l:i64 = str.len @dir_frameworks
+    %fj_ok:bool = call @s::path_join(%fw_bb, %res_raw, %parent_len, %fwn_p, %fwn_l)
+    %fn_ok:bool = call @res::buf_terminate_nul(%fw_bb)
+    %fw_len:i64 = field.load @res::ByteBuf.len %fw_bb
+    field.store @CockpitState.fw_ptr %st %fw_raw
+    field.store @CockpitState.fw_len %st %fw_len
+
+    call.void @res::buf_init(%idx_bb, %idx_raw, %c1024)
+    %ixn_p:i64 = str.ptr @file_index
+    %ixn_l:i64 = str.len @file_index
+    %ij_ok:bool = call @s::path_join(%idx_bb, %res_raw, %rl, %ixn_p, %ixn_l)
+    %in_ok:bool = call @res::buf_terminate_nul(%idx_bb)
+    %i_all:bool = and.bool %ij_ok %in_ok
+    %i_ok:i64 = call @b2i(%i_all)
+    br @after_paths(%i_ok)
+  block @after_paths(%idx_ok:i64)
+    %p0_ok:i64 = call @load_plugin(%st, %z)
+
+    # Window 1040x680, resizable (style = 15), centered
+    %style:i64 = const.i64 15
+    %f0:f64 = const.f64 0.0
+    %fw:f64 = const.f64 1040.0
+    %fh:f64 = const.f64 680.0
+    %wt:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %fw, %fh, %style, %wt)
+    field.store @CockpitState.win %st %win
+    call.void @app::app_window_center(%win)
+
+    %dcls_name:i64 = str.ptr @win_del_cls
+    %imp_close:i64 = fn.ptr @on_window_will_close
+    %dcls:i64 = call @app::app_register_window_delegate_class(%dcls_name, %imp_close, %z)
+    %del:i64 = call @alloc_init_obj(%dcls)
+    call.void @app::app_window_set_delegate(%win, %del)
+
+    # WKWebView + WKScriptMessageHandler ("cockpit")
+    %cfg:i64 = call @wk::wk_config_create()
+    %hcls_name:i64 = str.ptr @msg_handler_cls
+    %imp_msg:i64 = fn.ptr @on_script_message
+    %hcls:i64 = call @wk::wk_register_script_handler_class(%hcls_name, %imp_msg)
+    %handler:i64 = call @alloc_init_obj(%hcls)
+    %hname:i64 = str.ptr @handler_name
+    call.void @wk::wk_config_add_script_handler(%cfg, %handler, %hname)
+
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %fw, %fh)
+    %wv:i64 = call @wk::wk_webview_create(%cfg, %frame)
+    field.store @CockpitState.wv %st %wv
+    call.void @app::app_window_set_content_view(%win, %wv)
+
+    %can_load:bool = ne.i64 %idx_ok %z
+    cbr %can_load @load_ui @after_load(%z)
+  block @load_ui
+    %nav0:i64 = call @wk::wk_load_file_url(%wv, %idx_raw, %res_raw)
+    br @after_load(%nav0)
+  block @after_load(%nav:i64)
+    cbr %smoke_b @do_smoke @do_run
+
+  block @do_smoke
+    %fn_s0:i64 = field.load @CockpitState.plug_fn_sample %st
+    %has_s0:bool = ne.i64 %fn_s0 %z
+    cbr %has_s0 @smoke_sample @smoke_sample_done(%z)
+  block @smoke_sample
+    %sv0:i64 = call.ptr @PlugSampleFn %fn_s0(%z, %z)
+    %ge0:bool = ge.i64 %sv0 %z
+    %le1k:bool = le.i64 %sv0 %c1000
+    %sr_ok:bool = and.bool %ge0 %le1k
+    %si0:i64 = call @b2i(%sr_ok)
+    br @smoke_sample_done(%si0)
+  block @smoke_sample_done(%s0_ok:i64)
+    %p1_ok:i64 = call @load_plugin(%st, %c1)
+    %sw_cnt:i64 = field.load @CockpitState.swaps %st
+    %b_p0:bool = ne.i64 %p0_ok %z
+    %b_s0:bool = ne.i64 %s0_ok %z
+    %b_p1:bool = ne.i64 %p1_ok %z
+    %b_sw:bool = ge.i64 %sw_cnt %c1
+    %sw_a:bool = and.bool %b_p0 %b_s0
+    %sw_b:bool = and.bool %b_p1 %b_sw
+    %sw_all:bool = and.bool %sw_a %sw_b
+    %swap_ok:i64 = call @b2i(%sw_all)
+
+    %stb:i64 = str.ptr @tag_boot
+    %sts:i64 = str.ptr @tag_swap
+    %sm:i64 = str.ptr @msg_smoke
+    %e1:i64 = call @log_event(%st, %stb, %sm)
+    %e2:i64 = call @log_event(%st, %sts, %sm)
+    %db_cnt:i64 = call @db_count_events(%st)
+    %sql_init_ok:i64 = field.load @CockpitState.sql_ok %st
+    %b_si:bool = ne.i64 %sql_init_ok %z
+    %b_sc:bool = ge.i64 %db_cnt %c2
+    %b_sql:bool = and.bool %b_si %b_sc
+    %sql_ok:i64 = call @b2i(%b_sql)
+
+    %comp_ok:i64 = call @run_compression_bench(%st)
+    %gpu_ok:i64 = field.load @CockpitState.gpu_ok %st
+    %kq_ok:i64 = field.load @CockpitState.kq_ok %st
+    %b_wv:bool = ne.i64 %wv %z
+    %b_nav:bool = ne.i64 %nav %z
+    %b_wv_all:bool = and.bool %b_wv %b_nav
+    %wv_ok:i64 = call @b2i(%b_wv_all)
+
+    %b_gpu:bool = ne.i64 %gpu_ok %z
+    %b_kq:bool = ne.i64 %kq_ok %z
+    %b_comp:bool = ne.i64 %comp_ok %z
+    %ok_01:bool = and.bool %b_gpu %b_sql
+    %ok_23:bool = and.bool %b_kq %sw_all
+    %ok_45:bool = and.bool %b_comp %b_wv_all
+    %ok_03:bool = and.bool %ok_01 %ok_23
+    %ok_all:bool = and.bool %ok_03 %ok_45
+    %cockpit_ok:i64 = call @b2i(%ok_all)
+
+    io.write_str @out_0
+    io.write_i64 %cockpit_ok
+    io.write_str @out_1
+    io.write_i64 %gpu_ok
+    io.write_str @out_2
+    io.write_i64 %sql_ok
+    io.write_str @out_3
+    io.write_i64 %kq_ok
+    io.write_str @out_4
+    io.write_i64 %swap_ok
+    io.write_str @out_5
+    io.write_i64 %comp_ok
+    io.write_str @out_6
+    io.write_i64 %wv_ok
+    io.write_nl
+
+    %ign_u:i64 = call @unload_plugin(%st)
+    %db_s:i64 = field.load @CockpitState.db %st
+    %has_dbs:bool = ne.i64 %db_s %z
+    cbr %has_dbs @close_db_smoke @exit_smoke
+  block @close_db_smoke
+    %drc:i64 = call @sql::sqlite3_close(%db_s)
+    br @exit_smoke
+  block @exit_smoke
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    %exit_code:i64 = select.i64 %ok_all %z %c1
+    ret.i64 %exit_code
+
+  block @do_run
+    %imp_tick:i64 = fn.ptr @on_tick
+    %tcls:i64 = call @register_timer_class(%imp_tick)
+    %ttgt:i64 = call @alloc_init_obj(%tcls)
+    %cls_tm_p:i64 = str.ptr @cls_nstimer
+    %cls_tm:i64 = call @objc::objc_getClass(%cls_tm_p)
+    %s_tm:i64 = str.ptr @sel_sched_timer
+    %sel_tm:i64 = call @objc::sel_registerName(%s_tm)
+    %s_tk:i64 = str.ptr @sel_on_tick
+    %sel_tk:i64 = call @objc::sel_registerName(%s_tk)
+    %dt30:f64 = const.f64 0.033
+    %tbool:bool = const.bool true
+    %tm:i64 = call @msg_sched_timer(%cls_tm, %sel_tm, %dt30, %ttgt, %sel_tk, %z, %tbool)
+    field.store @CockpitState.timer %st %tm
+
+    call.void @app::app_window_make_key_front(%win)
+    call.void @app::app_activate(%app_obj)
+    call.void @app::app_run(%app_obj)
+
+    %ign_ur:i64 = call @unload_plugin(%st)
+    %db_r:i64 = field.load @CockpitState.db %st
+    %has_dbr:bool = ne.i64 %db_r %z
+    cbr %has_dbr @close_db_run @exit_run
+  block @close_db_run
+    %drcr:i64 = call @sql::sqlite3_close(%db_r)
+    br @exit_run
+  block @exit_run
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end

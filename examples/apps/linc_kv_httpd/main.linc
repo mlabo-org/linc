@@ -1,0 +1,285 @@
+module kv_httpd_main
+
+import "std/result.linc" as res
+import "std/sys.linc" as sys
+import "std/sqlite.linc" as sqlite
+import "db.linc" as db
+
+# Exact macOS ARM64 `struct sockaddr_in` (16 bytes, alignment 4)
+struct @SockAddrIn
+  sin_len:u8
+  sin_family:u8
+  sin_port:u16
+  sin_addr:u32
+  sin_zero:u8[8]
+end
+
+struct @ServerCtx
+  listen_fd:i64
+  served_bytes:i64
+  ready:i64
+  db_ptr:i64
+end
+
+static @g_db:bytes[32]
+static @g_ctx:bytes[64]
+
+const @http_req:str = "GET /notes HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+const @http_hdr_a:str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+const @http_hdr_b:str = "\r\nConnection: close\r\n\r\n"
+const @http_404:str = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+const @prefix_get:str = "GET /notes "
+const @lbl_ver:str = "sqlite="
+const @lbl_port:str = " port="
+const @lbl_bytes:str = " rx_bytes="
+const @lbl_body:str = "\nbody="
+const @crlf2:str = "\r\n\r\n"
+
+fn @fill_loopback_addr(%addr:i64, %port_be:i64) -> void eff[io]
+  block @entry
+    %s16:i64 = const.i64 16
+    %af_inet:i64 = const.i64 2
+    %lo_ip:i64 = const.i64 16777343
+    field.store @SockAddrIn.sin_len %addr %s16
+    field.store @SockAddrIn.sin_family %addr %af_inet
+    field.store @SockAddrIn.sin_port %addr %port_be
+    field.store @SockAddrIn.sin_addr %addr %lo_ip
+    %z:i64 = const.i64 0
+    %nzero:i64 = field.len @SockAddrIn.sin_zero
+    br @zero_loop(%z)
+  block @zero_loop(%i:i64)
+    %done:bool = ge.i64 %i %nzero
+    cbr %done @done_fill @zero_step
+  block @zero_step
+    field.elem_store @SockAddrIn.sin_zero %addr %i %z
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    br @zero_loop(%ni)
+  block @done_fill
+    ret.void
+end
+
+fn @find_body_offset(%buf:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %four:i64 = const.i64 4
+    %lim:i64 = sub.i64 %len %four
+    br @scan(%z)
+  block @scan(%i:i64)
+    %done:bool = gt.i64 %i %lim
+    cbr %done @not_found @check
+  block @check
+    %p:i64 = add.i64 %buf %i
+    %mp:i64 = str.ptr @crlf2
+    %ml:i64 = str.len @crlf2
+    %hit:bool = call @res::slice_eq(%p, %ml, %mp, %ml)
+    %one:i64 = const.i64 1
+    %ni:i64 = add.i64 %i %one
+    cbr %hit @found @scan(%ni)
+  block @found
+    %off:i64 = add.i64 %i %four
+    ret.i64 %off
+  block @not_found
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+fn @server_worker(%ctx:i64) -> i64 eff[io]
+  block @entry
+    %rbuf:i64 = stack.alloc 1024 8
+    %jraw:i64 = stack.alloc 2048 8
+    %jbb:i64 = stack.alloc.struct @res::ByteBuf
+    %rraw:i64 = stack.alloc 4096 8
+    %rbb:i64 = stack.alloc.struct @res::ByteBuf
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %ready_ptr:i64 = field.ptr @ServerCtx.ready %ctx
+    atomic.store.i64 %ready_ptr %one
+
+    %lfd:i64 = field.load @ServerCtx.listen_fd %ctx
+    %cfd:i64 = call @sys::c_accept(%lfd, %z, %z)
+    %bad:bool = lt.i64 %cfd %z
+    cbr %bad @exit_err @read_req
+  block @read_req
+    %rcap:i64 = const.i64 1024
+    %nreq:i64 = call @sys::c_recv(%cfd, %rbuf, %rcap, %z)
+    %plen:i64 = str.len @prefix_get
+    %pptr:i64 = str.ptr @prefix_get
+    %has_len:bool = ge.i64 %nreq %plen
+    cbr %has_len @check_route @send_404
+  block @check_route
+    %is_notes:bool = call @res::slice_eq(%rbuf, %plen, %pptr, %plen)
+    cbr %is_notes @serve_notes @send_404
+  block @serve_notes
+    %jcap:i64 = const.i64 2048
+    call.void @res::buf_init(%jbb, %jraw, %jcap)
+    %dbp:i64 = field.load @ServerCtx.db_ptr %ctx
+    %qrc:i64 = call @db::db_query_notes_json(%dbp, %jbb)
+    %jlen:i64 = field.load @res::ByteBuf.len %jbb
+
+    %rcap2:i64 = const.i64 4096
+    call.void @res::buf_init(%rbb, %rraw, %rcap2)
+
+    %ha_p:i64 = str.ptr @http_hdr_a
+    %ha_l:i64 = str.len @http_hdr_a
+    %k1:bool = call @res::buf_push_bytes(%rbb, %ha_p, %ha_l)
+    %k2:bool = call @res::buf_push_i64(%rbb, %jlen)
+    %hb_p:i64 = str.ptr @http_hdr_b
+    %hb_l:i64 = str.len @http_hdr_b
+    %k3:bool = call @res::buf_push_bytes(%rbb, %hb_p, %hb_l)
+    %k4:bool = call @res::buf_push_bytes(%rbb, %jraw, %jlen)
+    %rlen:i64 = field.load @res::ByteBuf.len %rbb
+
+    %sent:i64 = call @sys::c_send(%cfd, %rraw, %rlen, %z)
+    field.store @ServerCtx.served_bytes %ctx %sent
+    os.close %cfd
+    ret.i64 %z
+  block @send_404
+    %p404:i64 = str.ptr @http_404
+    %l404:i64 = str.len @http_404
+    %s404:i64 = call @sys::c_send(%cfd, %p404, %l404, %z)
+    field.store @ServerCtx.served_bytes %ctx %s404
+    os.close %cfd
+    ret.i64 %z
+  block @exit_err
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %optp:i64 = stack.alloc 4 4
+    %slen_p:i64 = stack.alloc 4 4
+    %tidp:i64 = stack.alloc 8 8
+    %saddr:i64 = stack.alloc.struct @SockAddrIn
+    %caddr:i64 = stack.alloc.struct @SockAddrIn
+    %rx_buf:i64 = stack.alloc 4096 8
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %dbst:i64 = static.ptr @g_db
+    %drc:i64 = call @db::db_open_and_seed(%dbst)
+    %dok:bool = eq.i64 %drc %z
+    cbr %dok @setup_sock @fail_exit
+
+  block @setup_sock
+    %af_inet:i64 = const.i64 2
+    %sock_stream:i64 = const.i64 1
+    %lfd:i64 = call @sys::c_socket(%af_inet, %sock_stream, %z)
+    %lfd_bad:bool = lt.i64 %lfd %z
+    cbr %lfd_bad @fail_db @bind_sock
+
+  block @bind_sock
+    mem.store.u32 %optp %z %one
+    %sol_sock:i64 = const.i64 65535
+    %so_reuse:i64 = const.i64 4
+    %four:i64 = const.i64 4
+    %sopt_rc:i64 = call @sys::c_setsockopt(%lfd, %sol_sock, %so_reuse, %optp, %four)
+
+    call.void @fill_loopback_addr(%saddr, %z)
+    %addr_sz:i64 = struct.size @SockAddrIn
+    %brc:i64 = call @sys::c_bind(%lfd, %saddr, %addr_sz)
+    %bok:bool = eq.i64 %brc %z
+    cbr %bok @listen_sock @fail_lfd
+
+  block @listen_sock
+    %backlog:i64 = const.i64 4
+    %lrc:i64 = call @sys::c_listen(%lfd, %backlog)
+    %lok:bool = eq.i64 %lrc %z
+    cbr %lok @get_port @fail_lfd
+
+  block @get_port
+    mem.store.u32 %slen_p %z %addr_sz
+    %gn_rc:i64 = call @sys::c_getsockname(%lfd, %saddr, %slen_p)
+    %port_be:i64 = field.load @SockAddrIn.sin_port %saddr
+    %mff:i64 = const.i64 255
+    %c8:i64 = const.i64 8
+    %lo_b:i64 = and.i64 %port_be %mff
+    %hi_b:i64 = ushr.i64 %port_be %c8
+    %lo_sh:i64 = shl.i64 %lo_b %c8
+    %port_host:i64 = or.i64 %lo_sh %hi_b
+
+    # Start server thread
+    %ctx:i64 = static.ptr @g_ctx
+    field.store @ServerCtx.listen_fd %ctx %lfd
+    field.store @ServerCtx.served_bytes %ctx %z
+    field.store @ServerCtx.ready %ctx %z
+    field.store @ServerCtx.db_ptr %ctx %dbst
+
+    %wfn:i64 = fn.ptr @server_worker
+    %prc:i64 = call @sys::c_pthread_create(%tidp, %z, %wfn, %ctx)
+    %pok:bool = eq.i64 %prc %z
+    cbr %pok @wait_ready @fail_lfd
+
+  block @wait_ready
+    %rp:i64 = field.ptr @ServerCtx.ready %ctx
+    %rval:i64 = atomic.load.i64 %rp
+    %is_rdy:bool = eq.i64 %rval %one
+    cbr %is_rdy @client_connect @spin_wait
+
+  block @spin_wait
+    %us:i64 = const.i64 100
+    %ign_u:i64 = call @sys::c_usleep(%us)
+    br @wait_ready
+
+  block @client_connect
+    %cfd:i64 = call @sys::c_socket(%af_inet, %sock_stream, %z)
+    call.void @fill_loopback_addr(%caddr, %port_be)
+    %con_rc:i64 = call @sys::c_connect(%cfd, %caddr, %addr_sz)
+
+    %req_p:i64 = str.ptr @http_req
+    %req_l:i64 = str.len @http_req
+    %snd_n:i64 = call @sys::c_send(%cfd, %req_p, %req_l, %z)
+
+    %rx_cap:i64 = const.i64 4096
+    br @rx_loop(%z)
+
+  block @rx_loop(%tot:i64)
+    %rem:i64 = sub.i64 %rx_cap %tot
+    %full:bool = le.i64 %rem %z
+    cbr %full @after_rx(%tot) @rx_step
+
+  block @rx_step
+    %dst_p:i64 = add.i64 %rx_buf %tot
+    %got:i64 = call @sys::c_recv(%cfd, %dst_p, %rem, %z)
+    %got_pos:bool = gt.i64 %got %z
+    %ntot:i64 = add.i64 %tot %got
+    cbr %got_pos @rx_loop(%ntot) @after_rx(%tot)
+
+  block @after_rx(%total_rx:i64)
+    os.close %cfd
+    %tid:i64 = mem.load.i64 %tidp %z
+    %jrc:i64 = call @sys::c_pthread_join(%tid, %z)
+    os.close %lfd
+    call.void @db::db_close(%dbst)
+
+    %ver_p:i64 = call @sqlite::sqlite3_libversion()
+    %ver_l:i64 = call @sys::c_strlen(%ver_p)
+    %body_off:i64 = call @find_body_offset(%rx_buf, %total_rx)
+    %has_body:bool = ge.i64 %body_off %z
+    cbr %has_body @print_ok @fail_exit
+
+  block @print_ok
+    %body_p:i64 = add.i64 %rx_buf %body_off
+    %body_l:i64 = sub.i64 %total_rx %body_off
+    io.write_str @lbl_ver
+    io.write_buf %ver_p %ver_l
+    io.write_str @lbl_port
+    io.write_i64 %port_host
+    io.write_str @lbl_bytes
+    io.write_i64 %total_rx
+    io.write_str @lbl_body
+    io.write_buf %body_p %body_l
+    io.write_nl
+    ret.i64 %z
+
+  block @fail_lfd
+    os.close %lfd
+    br @fail_db
+
+  block @fail_db
+    call.void @db::db_close(%dbst)
+    br @fail_exit
+
+  block @fail_exit
+    ret.i64 %one
+end

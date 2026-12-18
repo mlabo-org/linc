@@ -1,0 +1,156 @@
+# `linc` Language & Manifest Reference
+
+`linc` is a line-oriented, flat-SSA language designed for deterministic LLM code generation and direct Apple Silicon (`arm64-apple-darwin`) native compilation. Every instruction sits on a single line with explicit types, explicit control-flow block arguments, and explicit `eff[pure]` / `eff[io]` effect annotations.
+
+---
+
+## 1. Module Structure & Top-Level Declarations
+
+Every `.linc` file begins with `module <name>`, followed by zero or more top-level declarations. All declarations are **module-private by default**; prefix with `pub` to export them to importers.
+
+```linc
+module example
+
+import "std/str.linc" as s
+import "./helper.linc" as h
+
+pub fn.type @Callback = (%ctx:i64, %val:i32) -> void eff[io]
+
+pub struct @Point
+  x:f64
+  y:f64
+  tags:u8[4]
+end
+
+static @scratch:bytes[256]
+const @greeting:str = "hello from linc"
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_puts(%s:i64) -> i32 as "_puts"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_snprintf(%buf:i64, %cap:u64, %fmt:i64, ...) -> i32 as "_snprintf"
+pub extern weak "/usr/lib/libOptional.dylib" static @opt_sym:i64 as "_opt_sym"
+```
+
+- **Qualified symbols**: Unqualified `@name` resolves in the current module; `@alias::name` resolves a `pub` symbol in the module imported `as alias`. Imports are strictly file-local and non-transitive.
+- **Canonical ordering**: `linc canon <file.linc>` formats a file idempotently (`canon(canon(x)) == canon(x)`).
+
+---
+
+## 2. Types
+
+### SSA Value Types
+| Type | Meaning |
+|---|---|
+| `i64` | 64-bit integer (also used for memory addresses / pointers) |
+| `f32` | IEEE-754 single-precision float |
+| `f64` | IEEE-754 double-precision float |
+| `bool` | Boolean (`true` / `false`) |
+| `v128` | 128-bit Apple Silicon NEON vector |
+| `void` | Return type only (no SSA value) |
+
+### Struct Field Types & C-ABI Boundary Types
+- **Struct fields**: `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `f32`, `f64`, `bool`, `v128`, nested `@OtherStruct`, and fixed-size arrays `<type>[N]` (`N >= 1`). Struct layout follows Darwin ARM64 C-ABI alignment and padding.
+- **Function / `extern fn` / `fn.type` boundary types**: `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `bool`, `v128`, `val(@Struct)` (by-value struct following AAPCS64 HFA / `<=16B` GPR / `>16B` `x8` indirect rules), and `void`. Inside the function body, narrow integers and `val(@Struct)` pointers operate as `i64` SSA values.
+- **Variadic `extern fn`**: Trailing `...` passes anonymous arguments on 8-byte-aligned stack slots per Darwin ARM64 ABI (with `f32` promoted to `f64`).
+
+---
+
+## 3. Functions, Effects, Contracts & Embedded Tests
+
+```linc
+pub fn @clamp_nonneg(%x:i64) -> i64 eff[pure]
+  pre ge.i64 %x -1000
+  post ge.i64 %ret 0
+  block @entry
+    %z:i64 = const.i64 0
+    %is_neg:bool = lt.i64 %x %z
+    %res:i64 = select.i64 %is_neg %z %x
+    ret.i64 %res
+end
+
+test clamp_neg call @clamp_nonneg(-5) == 0
+test clamp_pos call @clamp_nonneg(42) == 42
+```
+
+- **Effects**: `eff[pure]` functions cannot invoke `io.*`, `os.*`, `atomic.*`, `extern fn`, or `eff[io]` functions. Entrypoint `@main` typically returns `i64` with `eff[io]`.
+- **Contracts (`pre` / `post`)**: Integer comparison predicates (`eq.i64`, `ne.i64`, `lt.i64`, `le.i64`, `gt.i64`, `ge.i64`) over `i64` parameters, `%ret` (in `post` on `-> i64` functions), and `i64` integer literals (`bool` literals are rejected). Checked by `linc check` via a lightweight boundary-value counterexample sweep in the reference VM (1–2 parameter `eff[pure]` functions excluding `val(@Struct)` signatures, using fixed values `0, 1, -1, 2, -2, 3, 5, 7, 10, -10, 16, 42` for `i64` and `false, true` for `bool`), and optionally enforced as runtime traps under `--debug-checks`. Embedded `test` declarations accept only `i64` and `bool` literals.
+- **Blocks & Terminators**: Every block begins with `block @label` (optionally `block @label(%arg1:ty, ...)`) and ends with one terminator:
+  - `br @target` / `br @target(%v1, %v2)`
+  - `cbr %cond @then_blk(%a) @else_blk(%b)`
+  - `ret.i64 %v`, `ret.f32 %v`, `ret.f64 %v`, `ret.bool %v`, `ret.v128 %v`, `ret.struct @Struct %ptr`, `ret.void`
+
+---
+
+## 4. Instruction Reference
+
+Every value-producing instruction has the form `%dst:<type> = <op> ...`.
+
+### Integers, Booleans & Bitwise
+- Constants: `const.i64 <int>`, `const.bool true|false`
+- Binary `i64`: `add.i64`, `sub.i64`, `mul.i64`, `div.i64`, `rem.i64`, `and.i64`, `or.i64`, `xor.i64`, `shl.i64`, `shr.i64` (arithmetic), `ushr.i64` (logical)
+- Unary `i64`: `neg.i64`, `ctz.i64`, `sext.i8`, `sext.i16`, `sext.i32`, `zext.u32`
+- Comparisons (`-> bool`): `eq.i64`, `ne.i64`, `lt.i64`, `le.i64`, `gt.i64`, `ge.i64`
+- Booleans & select: `not.bool`, `and.bool`, `or.bool`, `select.i64 %cond %then %else`
+
+### Floating Point (`f32` / `f64`)
+- Constants: `const.f32 <float>`, `const.f64 <float>`
+- Arithmetic: `add/sub/mul/div.{f32,f64}`, `neg/abs/sqrt.{f32,f64}`, `fma.{f32,f64} %a %b %c`
+- Comparisons (`-> bool`): `eq/ne/lt/le/gt/ge.{f32,f64}`
+- Select & conversions: `select.{f32,f64}`, `f32.from_f64`, `f64.from_f32`, `{f32,f64}.from_i64`, `{f32,f64}.to_i64`, `{f32,f64}.to_bits`, `{f32,f64}.from_bits`
+
+### NEON 128-Bit SIMD (`v128`)
+- Construct / load / store: `v128.zero`, `v128.splat.u8 %x`, `v128.splat.i64 %x`, `v128.load %base %off`, `v128.store %base %off %v`
+- Lane ops: `v128.add.u8`, `v128.sub.u8`, `v128.cmpeq.u8`, `v128.cmpgt.u8`, `v128.add.i64`, `v128.sub.i64`, `v128.and`, `v128.or`, `v128.xor`, `v128.not`, `v128.ext %lhs %rhs <imm_u8>`
+- Reductions / extracts (`-> i64`): `v128.sum.u8`, `v128.umaxv.u8`, `v128.shrn4.i64`, `v128.low.i64`, `v128.high.i64`
+
+### Memory, Stack, Structs & Statics
+- Reentrant frame stack (**`block @entry` only**): `stack.alloc <size> <align>`, `stack.alloc.struct @Struct`
+- Raw linear memory: `mem.alloc %size`, `mem.free %ptr %size`, `mem.cstr_len %ptr`
+- Typed loads/stores: `mem.load.{i8,u8,i16,u16,i32,u32,i64,f32,f64} %base %off`, `mem.store.{u8,u16,u32,i64,f32,f64} %base %off %val`
+- Struct & array access: `struct.size @S`, `struct.align @S`, `struct.offset @S.f`, `field.ptr @S.f %base`, `field.load @S.f %base`, `field.store @S.f %base %val`, `field.len @S.arr`, `field.elem_ptr @S.arr %base %idx`, `field.elem_load @S.arr %base %idx`, `field.elem_store @S.arr %base %idx %val`
+- Globals & strings: `str.ptr @s`, `str.len @s`, `static.ptr @buf`, `static.len @buf`, `extern.addr @ext_static`
+
+### Calls, Function Pointers & Struct Returns
+- Direct calls: `call @fn(%a, ...)`, `call.void @fn(%a, ...)`, `call.sret @Struct %out_ptr @fn(%a, ...)`
+- Indirect calls: `fn.ptr @fn`, `call.ptr %fp(%a, ...)` / `call.ptr @Sig %fp(%a, ...)`, `call.ptr.void %fp(%a, ...)` / `call.ptr.void @Sig %fp(%a, ...)`, `call.ptr.sret @Sig @Struct %out_ptr %fp(%a, ...)`
+
+### Hardware Atomics (`eff[io]`, ARMv8.1 LSE SeqCst)
+- `atomic.load.i64 %addr`, `atomic.store.i64 %addr %val`, `atomic.add.i64 %addr %delta`, `atomic.xchg.i64 %addr %val`, `atomic.cas.i64 %addr %expected %desired`, `atomic.fence`
+
+### Built-In CLI / OS Primitives (`eff[io]`)
+- Stdout / stderr: `io.write_str @s`, `io.write_buf %ptr %len`, `io.write_i64 %v`, `io.write_nl`, `io.err_str @s`, `io.err_buf %ptr %len`
+- Process / files: `os.argc`, `os.argv %idx`, `os.env %name_ptr`, `os.open_ro %path_ptr`, `os.open_wo %path_ptr`, `os.read %fd %buf %len`, `os.write %fd %buf %len`, `os.close %fd`, `os.file_size %fd`, `os.mmap_ro %fd %len`
+
+---
+
+## 5. `linc.toml` Project & `.app` Bundle Manifest
+
+```toml
+[package]
+name = "my-app"
+version = "1.0.0"
+entry = "src/main.linc"
+kind = "gui"          # "cli" or "gui"
+min_macos = "14.0"
+rpaths = []           # optional extra LC_RPATH entries
+
+[paths]
+ui = "src/ui"         # enables `import "ui/view.linc" as view`
+
+[profile.dev]
+opt = true
+debug_checks = true
+
+[profile.release]
+opt = true
+debug_checks = false
+
+[bundle]
+app_name = "MyApp"
+bundle_id = "com.example.my-app"
+resources = ["assets/index.html"]
+frameworks = ["build/libplugin.dylib"]
+high_resolution = true
+menu_bar_only = false
+```
+
+Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, generate `Info.plist`, and ad-hoc sign inside-out (`codesign -s -`).

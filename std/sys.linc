@@ -1,0 +1,127 @@
+module std_sys
+
+pub struct @Timespec
+  tv_sec:i64
+  tv_nsec:i64
+end
+
+pub struct @Kevent
+  ident:i64
+  filter:i16
+  flags:u16
+  fflags:u32
+  data:i64
+  udata:i64
+end
+
+pub struct @Stat
+  st_dev:i32
+  st_mode:u16
+  st_nlink:u16
+  st_ino:i64
+  st_uid:u32
+  st_gid:u32
+  st_rdev:i32
+  st_atimespec:@Timespec
+  st_mtimespec:@Timespec
+  st_ctimespec:@Timespec
+  st_birthtimespec:@Timespec
+  st_size:i64
+  st_blocks:i64
+  st_blksize:i32
+  st_flags:u32
+  st_gen:u32
+  st_lspare:i32
+  st_qspare:i64[2]
+end
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_malloc(%size:i64) -> i64 as "_malloc"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_calloc(%count:i64, %size:i64) -> i64 as "_calloc"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_free(%ptr:i64) -> void as "_free"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_memcpy(%dst:i64, %src:i64, %n:i64) -> i64 as "_memcpy"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_memset(%dst:i64, %byte:i64, %n:i64) -> i64 as "_memset"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_memcmp(%a:i64, %b:i64, %n:i64) -> i32 as "_memcmp"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_strlen(%s:i64) -> i64 as "_strlen"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_clock_gettime_nsec_np(%clock_id:i64) -> i64 as "_clock_gettime_nsec_np"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_usleep(%usec:i64) -> i32 as "_usleep"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_pthread_create(%tid_out:i64, %attr:i64, %start:i64, %arg:i64) -> i32 as "_pthread_create"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_pthread_join(%tid:i64, %retval:i64) -> i32 as "_pthread_join"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_errno_ptr() -> i64 as "___error"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_socket(%domain:i64, %kind:i64, %proto:i64) -> i32 as "_socket"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_setsockopt(%fd:i64, %level:i64, %opt:i64, %val:i64, %len:i64) -> i32 as "_setsockopt"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_bind(%fd:i64, %addr:i64, %len:i64) -> i32 as "_bind"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_listen(%fd:i64, %backlog:i64) -> i32 as "_listen"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_accept(%fd:i64, %addr:i64, %len_ptr:i64) -> i32 as "_accept"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_connect(%fd:i64, %addr:i64, %len:i64) -> i32 as "_connect"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_getsockname(%fd:i64, %addr:i64, %len_ptr:i64) -> i32 as "_getsockname"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_recv(%fd:i64, %buf:i64, %len:i64, %flags:i64) -> i64 as "_recv"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_send(%fd:i64, %buf:i64, %len:i64, %flags:i64) -> i64 as "_send"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_shutdown(%fd:i64, %how:i64) -> i32 as "_shutdown"
+pub extern "/usr/lib/libSystem.B.dylib" fn @kqueue() -> i32 as "_kqueue"
+pub extern "/usr/lib/libSystem.B.dylib" fn @kevent(%kq:i32, %changelist:i64, %nchanges:i32, %eventlist:i64, %nevents:i32, %timeout:i64) -> i32 as "_kevent"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_close(%fd:i32) -> i32 as "_close"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_pipe(%fds:i64) -> i32 as "_pipe"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_getpid() -> i32 as "_getpid"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_access(%path:i64, %mode:i32) -> i32 as "_access"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_mkdir(%path:i64, %mode:u16) -> i32 as "_mkdir"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_unlink(%path:i64) -> i32 as "_unlink"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_rename(%old:i64, %new:i64) -> i32 as "_rename"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_getcwd(%buf:i64, %size:i64) -> i64 as "_getcwd"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_opendir(%path:i64) -> i64 as "_opendir"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_readdir(%dirp:i64) -> i64 as "_readdir"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_closedir(%dirp:i64) -> i32 as "_closedir"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_waitpid(%pid:i32, %status:i64, %options:i32) -> i32 as "_waitpid"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_stat(%path:i64, %buf:i64) -> i32 as "_stat"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_lstat(%path:i64, %buf:i64) -> i32 as "_lstat"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_fstat(%fd:i32, %buf:i64) -> i32 as "_fstat"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn(%pid:i64, %path:i64, %actions:i64, %attr:i64, %argv:i64, %envp:i64) -> i32 as "_posix_spawn"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnp(%pid:i64, %file:i64, %actions:i64, %attr:i64, %argv:i64, %envp:i64) -> i32 as "_posix_spawnp"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_init(%actions:i64) -> i32 as "_posix_spawn_file_actions_init"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_destroy(%actions:i64) -> i32 as "_posix_spawn_file_actions_destroy"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_adddup2(%actions:i64, %fd:i32, %newfd:i32) -> i32 as "_posix_spawn_file_actions_adddup2"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addclose(%actions:i64, %fd:i32) -> i32 as "_posix_spawn_file_actions_addclose"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addopen(%actions:i64, %fd:i32, %path:i64, %oflag:i32, %mode:u16) -> i32 as "_posix_spawn_file_actions_addopen"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_init(%attr:i64) -> i32 as "_posix_spawnattr_init"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_destroy(%attr:i64) -> i32 as "_posix_spawnattr_destroy"
+
+pub fn @sys_uptime_ns() -> i64 eff[io]
+  block @entry
+    %clk:i64 = const.i64 8
+    %ns:i64 = call @c_clock_gettime_nsec_np(%clk)
+    ret.i64 %ns
+end
+
+pub fn @sys_errno() -> i64 eff[io]
+  block @entry
+    %ep:i64 = call @c_errno_ptr()
+    %z:i64 = const.i64 0
+    %v:i64 = mem.load.i32 %ep %z
+    ret.i64 %v
+end
+
+pub fn @stat_is_reg(%mode:i64) -> bool eff[pure]
+  block @entry
+    %mask:i64 = const.i64 61440
+    %kind:i64 = and.i64 %mode %mask
+    %want:i64 = const.i64 32768
+    %ok:bool = eq.i64 %kind %want
+    ret.bool %ok
+end
+
+pub fn @stat_is_dir(%mode:i64) -> bool eff[pure]
+  block @entry
+    %mask:i64 = const.i64 61440
+    %kind:i64 = and.i64 %mode %mask
+    %want:i64 = const.i64 16384
+    %ok:bool = eq.i64 %kind %want
+    ret.bool %ok
+end
+
+pub fn @stat_is_lnk(%mode:i64) -> bool eff[pure]
+  block @entry
+    %mask:i64 = const.i64 61440
+    %kind:i64 = and.i64 %mode %mask
+    %want:i64 = const.i64 40960
+    %ok:bool = eq.i64 %kind %want
+    ret.bool %ok
+end

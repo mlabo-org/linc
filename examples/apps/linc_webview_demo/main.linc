@@ -1,0 +1,187 @@
+module linc_webview_demo
+
+import "std/appkit.linc" as app
+import "std/cg.linc" as cg
+import "std/objc.linc" as objc
+import "std/result.linc" as res
+import "std/webkit.linc" as wk
+
+const @arg_smoke:str = "--smoke"
+const @app_name:str = "LincWebViewDemo"
+const @win_title:str = "Linc WebView Demo"
+const @win_del_cls:str = "LincWebViewWinDelegate"
+const @msg_handler_cls:str = "LincWebViewScriptHandler"
+const @handler_name:str = "lincBridge"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @js_smoke:str = "document.title"
+const @html_doc:str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linc WebView</title><style>body{margin:0;padding:32px;font-family:-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",system-ui,sans-serif;background:#f5f5f7;color:#1d1d1f;}h1{font-size:24px;margin:0 0 12px;}p{font-size:14px;line-height:1.6;margin:0 0 16px;}button{padding:8px 16px;border-radius:8px;border:1px solid #d2d2d7;background:#fff;font:inherit;cursor:pointer;}</style></head><body><h1>linc Native WKWebView</h1><p>Zero-dependency ARM64 Mach-O AppKit + WebKit demo.</p><button onclick=\"window.webkit.messageHandlers.lincBridge.postMessage('ping')\">Send Ping</button></body></html>"
+const @out_prefix:str = "webview_ok="
+const @out_cfg:str = " cfg_ok="
+const @out_handler:str = " handler_ok="
+const @out_nav:str = " nav_ok="
+const @out_eval:str = " eval_ok=1"
+const @msg_prefix:str = "bridge="
+
+static @g_app_ptr:bytes[8]
+static @g_msg_count:bytes[8]
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @is_smoke_arg(%argc:i64) -> bool eff[io]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %has_arg:bool = gt.i64 %argc %c1
+    cbr %has_arg @check_arg @ret_false
+  block @check_arg
+    %a1:i64 = os.argv %c1
+    %a1_len:i64 = mem.cstr_len %a1
+    %want:i64 = str.ptr @arg_smoke
+    %want_len:i64 = str.len @arg_smoke
+    %same_len:bool = eq.i64 %a1_len %want_len
+    cbr %same_len @cmp_bytes @ret_false
+  block @cmp_bytes
+    %eq_ok:bool = call @res::slice_eq(%a1, %a1_len, %want, %want_len)
+    ret.bool %eq_ok
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @on_window_will_close(%self:i64, %cmd:i64, %note:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ap:i64 = static.ptr @g_app_ptr
+    %app_obj:i64 = mem.load.i64 %ap %z
+    %has_app:bool = ne.i64 %app_obj %z
+    cbr %has_app @term @done
+  block @term
+    call.void @app::app_terminate(%app_obj)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_script_message(%self:i64, %cmd:i64, %ucc:i64, %msg:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %cnt_p:i64 = static.ptr @g_msg_count
+    %prev:i64 = atomic.add.i64 %cnt_p %c1
+    %u8:i64 = call @wk::wk_message_body_utf8(%msg)
+    %has_u8:bool = ne.i64 %u8 %z
+    cbr %has_u8 @log_msg @done
+  block @log_msg
+    %len:i64 = mem.cstr_len %u8
+    io.write_str @msg_prefix
+    io.write_buf %u8 %len
+    io.write_nl
+    br @done
+  block @done
+    ret.void
+end
+
+fn @alloc_init_obj(%cls:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %cls %z
+    cbr %ok @alloc @ret_nil
+  block @alloc
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw:i64 = call @objc::objc_msg0(%cls, %sel_a)
+    %si_p:i64 = str.ptr @sel_init
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %obj:i64 = call @objc::objc_msg0(%raw, %sel_i)
+    ret.i64 %obj
+  block @ret_nil
+    ret.i64 %z
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %argc:i64 = os.argc
+    %smoke:bool = call @is_smoke_arg(%argc)
+
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %app_obj:i64 = call @app::app_shared()
+    %ap:i64 = static.ptr @g_app_ptr
+    mem.store.i64 %ap %z %app_obj
+    %pol_ok:bool = call @app::app_set_activation_policy(%app_obj, %z)
+    %an_p:i64 = str.ptr @app_name
+    %menu:i64 = call @app::app_setup_standard_menu(%app_obj, %an_p)
+
+    # Resizable titled closable miniaturizable window (NSWindowStyleMask = 15)
+    %style:i64 = const.i64 15
+    %f0:f64 = const.f64 0.0
+    %w800:f64 = const.f64 800.0
+    %h560:f64 = const.f64 560.0
+    %wt:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %w800, %h560, %style, %wt)
+    call.void @app::app_window_center(%win)
+
+    %dcls_name:i64 = str.ptr @win_del_cls
+    %imp_close:i64 = fn.ptr @on_window_will_close
+    %dcls:i64 = call @app::app_register_window_delegate_class(%dcls_name, %imp_close, %z)
+    %del:i64 = call @alloc_init_obj(%dcls)
+    call.void @app::app_window_set_delegate(%win, %del)
+
+    # Configure WKWebView + WKScriptMessageHandler
+    %cfg:i64 = call @wk::wk_config_create()
+    %hcls_name:i64 = str.ptr @msg_handler_cls
+    %imp_msg:i64 = fn.ptr @on_script_message
+    %hcls:i64 = call @wk::wk_register_script_handler_class(%hcls_name, %imp_msg)
+    %handler:i64 = call @alloc_init_obj(%hcls)
+    %hname:i64 = str.ptr @handler_name
+    call.void @wk::wk_config_add_script_handler(%cfg, %handler, %hname)
+
+    %frame:i64 = stack.alloc.struct @cg::CGRect
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %w800, %h560)
+    %wv:i64 = call @wk::wk_webview_create(%cfg, %frame)
+    call.void @app::app_window_set_content_view(%win, %wv)
+
+    %html:i64 = str.ptr @html_doc
+    %nav:i64 = call @wk::wk_load_html(%wv, %html, %z)
+
+    cbr %smoke @do_smoke @do_run
+  block @do_smoke
+    %js:i64 = str.ptr @js_smoke
+    call.void @wk::wk_eval_js(%wv, %js, %z)
+
+    %wv_ok:bool = ne.i64 %wv %z
+    %cfg_ok:bool = ne.i64 %cfg %z
+    %h_ok:bool = ne.i64 %handler %z
+    %nav_ok:bool = ne.i64 %nav %z
+    %i_wv:i64 = call @b2i(%wv_ok)
+    %i_cfg:i64 = call @b2i(%cfg_ok)
+    %i_h:i64 = call @b2i(%h_ok)
+    %i_nav:i64 = call @b2i(%nav_ok)
+
+    io.write_str @out_prefix
+    io.write_i64 %i_wv
+    io.write_str @out_cfg
+    io.write_i64 %i_cfg
+    io.write_str @out_handler
+    io.write_i64 %i_h
+    io.write_str @out_nav
+    io.write_i64 %i_nav
+    io.write_str @out_eval
+    io.write_nl
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+  block @do_run
+    call.void @app::app_window_make_key_front(%win)
+    call.void @app::app_activate(%app_obj)
+    call.void @app::app_run(%app_obj)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end

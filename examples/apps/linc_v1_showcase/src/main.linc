@@ -1,0 +1,191 @@
+module linc_v1_showcase_main
+
+import "std/result.linc" as res
+import "std/mem.linc" as mem
+import "std/str.linc" as str
+import "std/sys.linc" as sys
+import "std/sync.linc" as sync
+import "std/objc.linc" as objc
+import "std/cf.linc" as cf
+import "std/cg.linc" as cg
+import "std/appkit.linc" as app
+import "std/metal.linc" as mtl
+import "ui/canvas.linc" as canvas
+
+const @flag_smoke:str = "--smoke"
+const @num_str:str = "-420"
+const @utf8_str:str = "linc-v1"
+const @banner_file:str = "banner.txt"
+
+const @lbl_arena:str = "arena_rem="
+const @lbl_str:str = " parse="
+const @lbl_utf8:str = " utf8="
+const @lbl_mutex:str = " mutex_ok="
+const @lbl_kq:str = " kq_ok="
+const @lbl_cf:str = " cf_ok="
+const @lbl_cg:str = " cg_area="
+const @lbl_mtl:str = " mtl_ok="
+const @lbl_gui:str = "gui_ok="
+const @lbl_bounds:str = " bounds="
+const @lbl_x:str = "x"
+const @lbl_scale:str = " scale_x10="
+const @lbl_draw:str = " draw="
+const @lbl_res:str = " banner_ok="
+
+fn @is_smoke_mode() -> bool eff[io]
+  block @entry
+    %argc:i64 = os.argc
+    %c1:i64 = const.i64 1
+    %has_arg:bool = gt.i64 %argc %c1
+    cbr %has_arg @check @no
+  block @check
+    %arg:i64 = os.argv %c1
+    %alen:i64 = mem.cstr_len %arg
+    %fp:i64 = str.ptr @flag_smoke
+    %fl:i64 = str.len @flag_smoke
+    %eq:bool = call @res::slice_eq(%arg, %alen, %fp, %fl)
+    ret.bool %eq
+  block @no
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %arena_buf:i64 = stack.alloc 256 16
+    %arena:i64 = stack.alloc.struct @mem::Arena
+    %parse_res:i64 = stack.alloc.struct @res::Result
+    %mtx:i64 = stack.alloc.struct @sync::Mutex
+    %ctr:i64 = stack.alloc.struct @sync::AtomicCounter
+    %tmp_rect:i64 = stack.alloc.struct @cg::CGRect
+    %path_raw:i64 = stack.alloc 1024 8
+    %path_bb:i64 = stack.alloc.struct @res::ByteBuf
+    %cv:i64 = stack.alloc.struct @canvas::CanvasHandle
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %smoke:bool = call @is_smoke_mode()
+
+    # Tier 0: std/mem Arena + std/str parse/utf8
+    %cap256:i64 = const.i64 256
+    call.void @mem::arena_init(%arena, %arena_buf, %cap256)
+    %c24:i64 = const.i64 24
+    %c16:i64 = const.i64 16
+    %a1:i64 = call @mem::arena_alloc(%arena, %c24, %c16)
+    %a2:i64 = call @mem::arena_alloc(%arena, %c16, %c16)
+    %arem:i64 = call @mem::arena_remaining(%arena)
+
+    %np:i64 = str.ptr @num_str
+    %nl:i64 = str.len @num_str
+    call.void @str::str_parse_i64(%np, %nl, %parse_res)
+    %pval:i64 = field.load @res::Result.val %parse_res
+
+    %up:i64 = str.ptr @utf8_str
+    %ul:i64 = str.len @utf8_str
+    %ucnt:i64 = call @str::str_utf8_count(%up, %ul)
+
+    # Tier 1: std/sync Mutex + AtomicCounter, std/sys kqueue/close
+    %mi:i64 = call @sync::mutex_init(%mtx)
+    %ml:i64 = call @sync::mutex_lock(%mtx)
+    call.void @sync::counter_init(%ctr, %z)
+    %c_prev:i64 = call @sync::counter_inc(%ctr)
+    %c_val:i64 = call @sync::counter_load(%ctr)
+    %mu:i64 = call @sync::mutex_unlock(%mtx)
+    %md:i64 = call @sync::mutex_destroy(%mtx)
+    %ms0:i64 = or.i64 %mi %ml
+    %ms1:i64 = or.i64 %mu %md
+    %ms2:i64 = or.i64 %ms0 %ms1
+    %m_z:bool = eq.i64 %ms2 %z
+    %c_ok:bool = eq.i64 %c_val %c1
+    %mtx_ok_b:bool = and.bool %m_z %c_ok
+    %mtx_ok:i64 = select.i64 %mtx_ok_b %c1 %z
+
+    %kq:i64 = call @sys::kqueue()
+    %kq_pos:bool = ge.i64 %kq %z
+    %kq_cls:i64 = call @sys::c_close(%kq)
+    %kq_cz:bool = eq.i64 %kq_cls %z
+    %kq_ok_b:bool = and.bool %kq_pos %kq_cz
+    %kq_ok:i64 = select.i64 %kq_ok_b %c1 %z
+
+    # Tier 2: std/cf extern static, std/cg HFA rect, std/metal, std/appkit + ui/canvas
+    %cft_addr:i64 = extern.addr @cf::kCFBooleanTrue
+    %cft:i64 = mem.load.i64 %cft_addr %z
+    %cf_eq:bool = call @cf::CFEqual(%cft, %cft)
+    %cf_ok:i64 = select.i64 %cf_eq %c1 %z
+
+    %f0:f64 = const.f64 0.0
+    %f10:f64 = const.f64 10.0
+    %f20:f64 = const.f64 20.0
+    call.void @cg::cg_rect_set(%tmp_rect, %f0, %f0, %f10, %f20)
+    %area_f:f64 = call @cg::cg_rect_area(%tmp_rect)
+    %area_i:i64 = f64.to_i64 %area_f
+
+    %dev_chk:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %mtl_ok_b:bool = ne.i64 %dev_chk %z
+    %mtl_ok:i64 = select.i64 %mtl_ok_b %c1 %z
+
+    %gui_ok:i64 = call @canvas::canvas_setup(%cv)
+    cbr %smoke @do_smoke @do_interactive
+
+  block @do_smoke
+    %draw_sig:i64 = call @canvas::canvas_trigger_draw_smoke(%cv)
+    %bw:i64 = field.load @canvas::CanvasHandle.bounds_w %cv
+    %bh:i64 = field.load @canvas::CanvasHandle.bounds_h %cv
+    %sc10:i64 = field.load @canvas::CanvasHandle.layer_scale_x10 %cv
+
+    # Verify bundled resource path + banner.txt via c_access(path, R_OK=4)
+    %rdir:i64 = call @app::app_bundle_resource_path_utf8()
+    %rdir_len:i64 = mem.cstr_len %rdir
+    %cap1024:i64 = const.i64 1024
+    call.void @res::buf_init(%path_bb, %path_raw, %cap1024)
+    %bf_p:i64 = str.ptr @banner_file
+    %bf_l:i64 = str.len @banner_file
+    %j_ok:bool = call @str::path_join(%path_bb, %rdir, %rdir_len, %bf_p, %bf_l)
+    %n_ok:bool = call @res::buf_terminate_nul(%path_bb)
+    %r_ok_mode:i64 = const.i64 4
+    %acc:i64 = call @sys::c_access(%path_raw, %r_ok_mode)
+    %acc_z:bool = eq.i64 %acc %z
+    %b_ok_b:bool = and.bool %j_ok %acc_z
+    %banner_ok:i64 = select.i64 %b_ok_b %c1 %z
+
+    io.write_str @lbl_arena
+    io.write_i64 %arem
+    io.write_str @lbl_str
+    io.write_i64 %pval
+    io.write_str @lbl_utf8
+    io.write_i64 %ucnt
+    io.write_str @lbl_mutex
+    io.write_i64 %mtx_ok
+    io.write_str @lbl_kq
+    io.write_i64 %kq_ok
+    io.write_str @lbl_cf
+    io.write_i64 %cf_ok
+    io.write_str @lbl_cg
+    io.write_i64 %area_i
+    io.write_str @lbl_mtl
+    io.write_i64 %mtl_ok
+    io.write_nl
+
+    io.write_str @lbl_gui
+    io.write_i64 %gui_ok
+    io.write_str @lbl_bounds
+    io.write_i64 %bw
+    io.write_str @lbl_x
+    io.write_i64 %bh
+    io.write_str @lbl_scale
+    io.write_i64 %sc10
+    io.write_str @lbl_draw
+    io.write_i64 %draw_sig
+    io.write_str @lbl_res
+    io.write_i64 %banner_ok
+    io.write_nl
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+
+  block @do_interactive
+    call.void @canvas::canvas_present_and_run(%cv)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end

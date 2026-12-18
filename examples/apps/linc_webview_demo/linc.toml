@@ -1,0 +1,20 @@
+[package]
+name = "linc-webview-demo"
+version = "1.0.0"
+entry = "main.linc"
+kind = "gui"
+min_macos = "14.0"
+
+[profile.dev]
+opt = true
+debug_checks = true
+
+[profile.release]
+opt = true
+debug_checks = false
+
+[bundle]
+app_name = "LincWebViewDemo"
+bundle_id = "org.mlabo.linc-webview-demo"
+high_resolution = true
+menu_bar_only = false

@@ -1,0 +1,201 @@
+# linc
+
+[日本語](README.ja.md)
+
+**Zero-dependency, LLM-native flat-SSA compiler targeting Apple Silicon macOS (`arm64-apple-darwin`) Mach-O binaries, `.dylib` shared libraries, and `.app` bundles directly.**
+
+> [!WARNING]
+> **Experimental / Unaudited Compiler**: `linc` is an engineering experiment. It is **not** memory-safe by default, **not** formally verified, and **not** security-audited. Do not use it to process untrusted inputs or as a security boundary in production systems.
+
+<p align="center">
+  <img src="docs/linc-cockpit-demo.gif" alt="LincCockpit live pure-linc .dylib plugin hot-swap demo" width="860" />
+  <br />
+  <sub><em>LincCockpit</em> — pure <code>linc</code> macOS app (<code>WKWebView</code> + SQLite + live <code>dlclose → dlopen</code> hot-swapping of 3 pure-<code>linc</code> <code>.dylib</code> plugins inside <code>Contents/Frameworks/</code>).</sub>
+</p>
+
+---
+
+## Why `linc`?
+
+Most programming languages and compiler stacks were designed around human ergonomics (expression nesting, implicit type inference, human code review) and heavy general-purpose backends (LLVM). When LLMs write most of the code, the bottlenecks flip: ambiguous syntax and slow edit-compile-check loops hurt generation reliability, while human line-by-line review stops scaling.
+
+`linc` explores one deliberately extreme point in that design space:
+
+1. **Flat SSA as the source language** — One operation per line, zero expression nesting, zero bidirectional type inference, explicit block arguments instead of mutable locals, and explicit `eff[pure]` / `eff[io]` effect annotations. It is intentionally closer to a clean, text-format SSA IR than a human-friendly high-level language.
+2. **Zero-dependency Rust, direct ARM64 Mach-O emission** — Pure Rust (`std` only, zero Cargo crates) with its own SSA optimizer, register allocator, two-pass ARM64 instruction encoder, Mach-O `MH_EXECUTE` / `MH_DYLIB` writer (`LC_DYLD_CHAINED_FIXUPS`, `LC_DYLD_EXPORTS_TRIE`, `LC_RPATH`, `LC_LOAD_WEAK_DYLIB`, `LC_SYMTAB`), and `.app` packager. No `clang`, `gcc`, `ld`, LLVM, or `lldb` is required.
+3. **Fast machine-actionable feedback** — `linc check --json` runs static SSA/type/effect checks, embedded `test` assertions, and lightweight boundary-value counterexample search on `pre`/`post` contracts, returning structured JSON diagnostics (`code`, `file`, `line`, `fix_hint`, `counterexample`). `linc verify` compares the reference VM output against the emitted ARM64 native binary on the given input.
+4. **Native macOS interop without rebuilding the ecosystem** — Rather than re-implementing an entire OS ecosystem, `linc` speaks the Darwin ARM64 C/ObjC ABI (`f32`/`f64`/NEON `v128`, narrow C ints, variadic `...`, HFA / GPR / `x8` struct passing & return, `extern static`, `extern weak`) so pure `.linc` modules call AppKit, Metal, WebKit, SQLite3, Security/Keychain, GCD, and POSIX directly.
+
+### Explicit Non-Goals
+
+- **Not a formal verification system**: `pre`/`post` contracts use lightweight boundary-value counterexample fuzzing in the reference VM plus optional `--debug-checks` runtime traps—not an SMT solver or soundness proof. `linc verify` checks exact output parity for the tested execution, not universal equivalence over all inputs.
+- **Not a memory-safe Rust replacement**: `linc` exposes raw linear memory (`mem.alloc` / `i64` pointers) alongside entry-block `stack.alloc` (which checks dangling frame pointers in the VM) to avoid forcing LLMs to satisfy a borrow checker while calling C/ObjC APIs.
+- **Not yet backed by large-scale LLM accuracy benchmarks**: The compiler, stdlib, and native macOS apps work end-to-end today, but controlled quantitative benchmarks measuring LLM bug rates in `linc` vs. Rust/C remain future work.
+
+---
+
+## A Quick Taste of `.linc`
+
+```linc
+module bad_contract_demo
+
+# Deliberately missing `pre gt.i64 %den 0` (allows div-by-zero and negative results violating `post ge.i64 %ret 0`)
+fn @safe_ratio(%num:i64, %den:i64) -> i64 eff[pure]
+  pre ge.i64 %num 0
+  post ge.i64 %ret 0
+  block @entry
+    %q:i64 = div.i64 %num %den
+    ret.i64 %q
+end
+```
+
+Running `./bin/linc check examples/bad_contract.linc --json` immediately exits non-zero with a minimal counterexample (`E_CONTRACT_COUNTEREXAMPLE` on `@safe_ratio(0, 0)`). See [`docs/LANGUAGE.md`](docs/LANGUAGE.md) for the full flat-SSA syntax and `linc.toml` manifest reference, and [`examples/fibonacci_recursion.linc`](examples/fibonacci_recursion.linc) for a full module with loops, recursion, contracts, and embedded `test` cases.
+
+---
+
+## What Works Today
+
+- **Compiler (`src/`, ~39k LOC pure Rust, 0 external crates)**:
+  `ir/` (flat SSA IR & JSON diagnostics), `frontend/` (parser, idempotent `canon`, aliased `import ... as ...`, `pub` visibility, bijective symbol mangling, opt-in `.linc-cache/`), `sema/` (SSA dominance/type/effect checker, C-ABI struct layout, Darwin ARM64 ABI planner), `opt/` (inlining, folding, DSE, store-to-load forwarding, LICM, loop rotation, if-conversion, NEON pair hoisting), `vm/` (deterministic reference interpreter + contract fuzzer), `arm64/` (linear-scan GPR + unified FP/NEON register allocator, ISel, LSE atomics, `__TEXT` `--debug-checks` backtrace walker), `macho/` (`MH_EXECUTE` & `MH_DYLIB` emitter), `project.rs` (`linc.toml`), and `bundle.rs` (`.app` packager + TN2206 inside-out `codesign -s -`).
+- **19 Tiered Standard Library Modules (`std/*.linc`)**:
+  - **Tier 0 (Pure / VM-verifiable)**: `result`, `mem`, `str`
+  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+- **Showcase Applications (`examples/apps/`)**:
+  - `linc_v1_showcase` — Multi-module packaged macOS `.app` with AppKit `NSWindow`, `NSMenu`, and resizable Retina `CAMetalLayer`.
+  - `linc_cockpit` — Hybrid `WKWebView` (JA/EN + Light/Dark UI) + live hot-swapped pure-`linc` `.dylib` plugins staged inside `Contents/Frameworks/` via `@rpath`.
+  - `linc_metal_gpu` / `linc_metal_window` — Apple Silicon Metal compute shaders and 60fps zero-copy `MTLBuffer` -> `CGImageCreate` window presentation.
+  - `linc_live_studio` — 4-core lock-free `pthread` + ARMv8.1 LSE atomic 3D raytracer with AppKit UI controls.
+  - `linc_kv_httpd` — Multi-threaded loopback HTTP/1.1 server backed by `/usr/lib/libsqlite3.dylib`.
+  - `linc_webview_demo` — Native `WKWebView` + `WKScriptMessageHandler` bridge.
+
+---
+
+## Showcase Gallery
+
+All windows below are native Apple Silicon macOS binaries emitted directly by `linc` with zero `clang`, `ld`, or LLVM dependencies.
+
+| `LincCockpit` (EN UI — `WKWebView` + `.dylib` hot-swap + SQLite) | `LincMetalWindow` (60fps Metal GPU compute raymarcher) |
+|---|---|
+| ![LincCockpit EN](docs/linc-cockpit-en.png) | ![LincMetalWindow](docs/linc-metal-window.png) |
+
+| `LincLiveStudio` (4-core `pthread` + ARMv8.1 LSE atomic raytracer) | `LincWebViewDemo` (Native `WKWebView` + `WKScriptMessageHandler`) |
+|---|---|
+| ![LincLiveStudio](docs/linc-live-studio.png) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
+
+### Out-of-Tree Prototype Built with `linc`
+
+![LincBrowser out-of-tree prototype](docs/linc-browser.png)
+
+> *Note*: `LincBrowser` above is an **out-of-tree prototype** built with `linc` (`std/appkit` + `std/webkit`); its source code is not included under `examples/apps/` in this repository.
+
+---
+
+## Recorded Benchmarks (Wins and Losses)
+
+The measurements below were recorded during development on an **Apple M1 Max** (`n=10` alternating runs against `rustc -C opt-level=3 -C target-cpu=native`, SHA-256 identical stdout/pixel hashes; full details in [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md)):
+
+| Workload | `linc` | `rustc -O3 -C target-cpu=native` | Notes |
+|---|---|---|---|
+| `logscan_simd` (128 MiB NEON log scan) | **19.20 ms** (6.51 GiB/s) | 20.08 ms (6.22 GiB/s) | 64B unrolled NEON loop with `ldp q`; 16.7 KiB vs 492 KiB binary; ~21 ms vs ~182 ms build |
+| `json_guard` (32 MiB 3-pattern JSONL scan) | **9.14 ms** (3.42 GiB/s) | 9.91 ms (3.15 GiB/s) | 19.5 ms vs 226.4 ms build; 16.7 KiB vs 495 KiB binary |
+| `raymarch_rgba` (640x480 `f64`+`fma`) | **15.03 ms** | 14.96 ms | Parity (0.995x); 26.8 ms vs 157.5 ms build |
+| `linc_live_studio` (4-core 3D raytracer, 12 frames) | 12.64 ms | **10.20 ms** | **`linc` is slower** (~1.24x) due to fewer cross-loop FP optimizations and no auto-vectorization |
+
+These are point-in-time development measurements on one machine, not universal performance guarantees.
+
+---
+
+## Requirements
+
+- **Platform**: Apple Silicon Mac (`arm64-apple-darwin`, macOS 14.0+ recommended; verified on macOS 27.2.1 / arm64).
+- **Rust toolchain**: `rustc` and `cargo` — **Rust 1.85+** (`edition = "2024"`, verified with `rustc 1.99.1` / `cargo 1.99.1`).
+- **macOS signing tool**: `/usr/bin/codesign` (preinstalled on macOS; used for local ad-hoc signing `codesign -s -`).
+- **Not required**: Xcode, `clang`, `gcc`, `ld`, LLVM, `lldb`, or external Cargo crates.
+
+Verify your environment:
+
+```bash
+uname -m          # expected: arm64
+rustc --version
+cargo --version
+which codesign    # expected: /usr/bin/codesign
+```
+
+---
+
+## Quick Start
+
+```bash
+# 1. Run the compiler and live native macOS test suite
+cargo test
+
+# 2. Build the release compiler and place it at ./bin/linc
+cargo build --release
+mkdir -p bin && cp target/release/linc bin/linc.tmp && mv bin/linc.tmp bin/linc
+
+# 3. Verify reference VM == direct ARM64 Mach-O native output
+./bin/linc verify examples/mandelbrot.linc -o examples/mandelbrot
+./examples/mandelbrot
+
+./bin/linc verify examples/fibonacci_recursion.linc
+./bin/linc verify examples/primes_and_collatz.linc
+
+# 4. Inspect structured JSON contract counterexample diagnostics (exits non-zero)
+./bin/linc check examples/bad_contract.linc --json
+
+# 5. Inspect directly emitted ARM64 instructions
+./bin/linc disasm examples/fibonacci_recursion.linc | head -n 40
+
+# 6. Build and smoke-test a packaged macOS GUI .app bundle (AppKit + Retina Metal)
+./bin/linc bundle examples/apps/linc_v1_showcase --release -o /tmp/LincV1Showcase.app
+/tmp/LincV1Showcase.app/Contents/MacOS/linc-v1-showcase --smoke
+# Optional: launch the GUI window
+open /tmp/LincV1Showcase.app
+
+# 7. Build LincCockpit (WKWebView + 3 pure-linc hot-swappable .dylib plugins)
+./examples/apps/linc_cockpit/build_cockpit.sh /tmp/LincCockpit.app
+open /tmp/LincCockpit.app
+```
+
+---
+
+## CLI Subcommands
+
+`<target>` may be a `.linc` file, a `linc.toml` manifest, or a directory containing `linc.toml`.
+
+| Command | Description |
+|---|---|
+| `linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]` | Run static SSA/type/effect/`pub`/`stack.alloc` checks, embedded `test` cases, and contract boundary counterexample search. `--module` checks a single module interface; `--cache` enables opt-in `.linc-cache/` caching. |
+| `linc canon <file.linc>` | Idempotent canonical formatter. Prints formatted source to `stdout` and strips `#` comments (do not redirect directly into the same input file). |
+| `linc run <target> [--stdin <path>] [-- <args...>]` | Execute `@main` in the deterministic reference VM. |
+| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Emit an Apple Silicon ARM64 Mach-O executable or shared library (`MH_DYLIB`), ad-hoc signed with `/usr/bin/codesign -s -`. `-o` is optional; emits JSON on success. Default `debug_checks` is `false` for standalone `.linc` files and `true` (`[profile.dev]`) for `linc.toml` targets unless `--release` is passed. |
+| `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | Check exact `stdout`, `stderr`, and exit-code parity between the reference VM and the directly emitted ARM64 native binary. |
+| `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | Dump emitted ARM64 instruction words and mnemonics. |
+| `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Build and inside-out sign a macOS `.app` bundle with `Info.plist`, `Contents/Resources/`, `Contents/Frameworks/`, and automatic `@executable_path/../Frameworks` `LC_RPATH`. |
+
+---
+
+## Known Limitations, Platform & Privacy Notes
+
+- **Direct Darwin syscalls in built-in runtime**: Built-in `io.*`, `mem.alloc`/`mem.free`, `os.*`, and panic-exit helpers in [`src/arm64/runtime.rs`](src/arm64/runtime.rs) emit direct ARM64 `svc #0x80` syscalls (`exit`, `read`, `write`, `open`, `close`, `lseek`, `mmap`, `munmap`). Apple only guarantees ABI stability through `libSystem.B.dylib`, so direct syscalls are a known portability risk across future macOS major releases (user `extern fn` calls already go through `libSystem` / system frameworks via `LC_DYLD_CHAINED_FIXUPS`).
+- **Apple Silicon macOS only**: Targets `arm64-apple-darwin` exclusively. There is no x86-64, Linux, or Windows backend.
+- **Ad-hoc signing only**: Emitted binaries and `.app` bundles are signed locally with `/usr/bin/codesign -s -` for local execution; Developer ID signing and Apple notarization are outside scope.
+- **No DWARF / LLDB debug info**: `--debug-checks` embeds a PIE-safe PC-to-`file:line` table in `__TEXT` and prints JSON `x29` frame backtraces to `stderr` instead of generating DWARF/dSYM bundles.
+- **UI locales in showcase apps**: `linc_cockpit` includes an English/Japanese and Light/Dark UI toggle; simpler AppKit demos (`linc_v1_showcase`, `linc_live_studio`, `linc_metal_window`, `linc_webview_demo`) use minimal English labels.
+- **Data, cache & network behavior**: The `linc` compiler itself performs zero network requests and writes only to requested output paths (plus `.linc-cache/` only when `--cache` is passed). Standard library modules such as `std/http` and `std/security` only invoke macOS networking or Keychain APIs when explicitly called by a user program.
+
+---
+
+## Documentation
+
+- [`docs/LANGUAGE.md`](docs/LANGUAGE.md) — Concise flat-SSA language, instruction set, ABI, and `linc.toml` reference.
+- [`docs/ARCHITECTURE_V1.md`](docs/ARCHITECTURE_V1.md) — Multi-module architecture, ownership boundaries, and Darwin ARM64 ABI specification.
+- [`docs/SPEC_PROGRESS.md`](docs/SPEC_PROGRESS.md) — Phase-by-phase engineering log and recorded benchmark details.
+- [`AGENTS.md`](AGENTS.md) — Repository guidelines and verification commands for AI coding agents.
+
+---
+
+## License
+
+MIT License — see [`LICENSE`](LICENSE).

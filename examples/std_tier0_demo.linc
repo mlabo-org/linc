@@ -1,0 +1,204 @@
+module std_tier0_demo
+
+import "std/result.linc" as res
+import "std/mem.linc" as mem
+import "std/str.linc" as str
+
+const @s_hello:str = "linc-v1-native"
+const @s_pfx:str = "linc-"
+const @s_sfx:str = "native"
+const @s_bad:str = "rust"
+const @s_num_ok:str = "-987654321"
+const @s_num_bad:str = "12abc"
+const @s_ws:str = "  \t hello \n "
+const @s_utf8:str = "aé"
+const @s_dir:str = "/opt/linc"
+const @s_file:str = "bin/app"
+const @s_lbl_arena:str = "arena_rem="
+const @s_lbl_oom:str = " oom="
+const @s_lbl_endian:str = "endian="
+const @s_lbl_bswap:str = " bswap="
+const @s_lbl_str:str = "str_flags="
+const @s_lbl_parse:str = " parse="
+const @s_lbl_trim:str = "trim="
+const @s_lbl_fmt:str = " fmt="
+const @s_lbl_utf8:str = "utf8="
+const @s_lbl_path:str = "path="
+const @s_lbl_bn:str = " bn="
+const @s_lbl_dn:str = " dn="
+
+fn @bool_to_i64(%b:bool) -> i64 eff[pure]
+  block @entry
+    %one:i64 = const.i64 1
+    %zero:i64 = const.i64 0
+    %r:i64 = select.i64 %b %one %zero
+    ret.i64 %r
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %backing:i64 = stack.alloc 64 16
+    %arena:i64 = stack.alloc.struct @mem::Arena
+    %scratch:i64 = stack.alloc 16 8
+    %copy_dst:i64 = stack.alloc 16 8
+    %out_res:i64 = stack.alloc.struct @res::Result
+    %out_slice:i64 = stack.alloc.struct @res::Slice
+    %fmt_mem:i64 = stack.alloc 64 8
+    %fmt_buf:i64 = stack.alloc.struct @res::ByteBuf
+    %path_mem:i64 = stack.alloc 64 8
+    %path_buf:i64 = stack.alloc.struct @res::ByteBuf
+
+    # 1. Arena alloc, alignment, OOM, reset
+    %c64:i64 = const.i64 64
+    %c1:i64 = const.i64 1
+    %c3:i64 = const.i64 3
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %c128:i64 = const.i64 128
+    %z:i64 = const.i64 0
+
+    call.void @mem::arena_init(%arena, %backing, %c64)
+    %p1:i64 = call @mem::arena_alloc(%arena, %c3, %c1)
+    %p2:i64 = call @mem::arena_alloc(%arena, %c8, %c16)
+    %diff:i64 = sub.i64 %p2 %p1
+    %rem1:i64 = call @mem::arena_remaining(%arena)
+    %p_oom:i64 = call @mem::arena_alloc(%arena, %c128, %c8)
+    %is_oom:bool = eq.i64 %p_oom %z
+    %oom_i:i64 = call @bool_to_i64(%is_oom)
+    call.void @mem::arena_reset(%arena)
+    %rem2:i64 = call @mem::arena_remaining(%arena)
+
+    io.write_str @s_lbl_arena
+    %arena_sum:i64 = add.i64 %diff %rem1
+    %arena_sum2:i64 = add.i64 %arena_sum %rem2
+    io.write_i64 %arena_sum2
+    io.write_str @s_lbl_oom
+    io.write_i64 %oom_i
+    io.write_nl
+
+    # 2. Endian LE/BE, bswap, copy & zero
+    %v32:i64 = const.i64 305419896
+    call.void @mem::write_u32_le(%scratch, %z, %v32)
+    call.void @mem::mem_copy_range(%copy_dst, %scratch, %c8)
+    %le32:i64 = call @mem::read_u32_le(%copy_dst, %z)
+    %be32:i64 = call @mem::read_u32_be(%copy_dst, %z)
+    %bs32:i64 = call @mem::bswap_u32(%le32)
+    %be_eq:bool = eq.i64 %be32 %bs32
+    %be_ok:i64 = call @bool_to_i64(%be_eq)
+    call.void @mem::mem_zero_range(%copy_dst, %c8)
+    %after_z:i64 = call @mem::read_u32_le(%copy_dst, %z)
+
+    io.write_str @s_lbl_endian
+    %end_v:i64 = add.i64 %le32 %after_z
+    io.write_i64 %end_v
+    io.write_str @s_lbl_bswap
+    io.write_i64 %be_ok
+    io.write_nl
+
+    # 3. String prefix/suffix + parse_i64 ok/err
+    %hp:i64 = str.ptr @s_hello
+    %hl:i64 = str.len @s_hello
+    %pp:i64 = str.ptr @s_pfx
+    %pl:i64 = str.len @s_pfx
+    %sp:i64 = str.ptr @s_sfx
+    %sl:i64 = str.len @s_sfx
+    %bp:i64 = str.ptr @s_bad
+    %bl:i64 = str.len @s_bad
+
+    %sw_t:bool = call @str::str_starts_with(%hp, %hl, %pp, %pl)
+    %ew_t:bool = call @str::str_ends_with(%hp, %hl, %sp, %sl)
+    %sw_f:bool = call @str::str_starts_with(%hp, %hl, %bp, %bl)
+    %sw_ti:i64 = call @bool_to_i64(%sw_t)
+    %ew_ti:i64 = call @bool_to_i64(%ew_t)
+    %sw_fi:i64 = call @bool_to_i64(%sw_f)
+    %c100:i64 = const.i64 100
+    %c10:i64 = const.i64 10
+    %f0:i64 = mul.i64 %sw_ti %c100
+    %f1:i64 = mul.i64 %ew_ti %c10
+    %f2:i64 = add.i64 %f0 %f1
+    %flags:i64 = add.i64 %f2 %sw_fi
+
+    %np:i64 = str.ptr @s_num_ok
+    %nl:i64 = str.len @s_num_ok
+    call.void @str::str_parse_i64(%np, %nl, %out_res)
+    %p_ok:bool = field.load @res::Result.ok %out_res
+    %p_val:i64 = field.load @res::Result.val %out_res
+
+    %nbp:i64 = str.ptr @s_num_bad
+    %nbl:i64 = str.len @s_num_bad
+    call.void @str::str_parse_i64(%nbp, %nbl, %out_res)
+    %pb_ok:bool = field.load @res::Result.ok %out_res
+    %pb_err:i64 = field.load @res::Result.err %out_res
+    %p_oki:i64 = call @bool_to_i64(%p_ok)
+    %pb_oki:i64 = call @bool_to_i64(%pb_ok)
+    %p_chk:i64 = add.i64 %p_val %p_oki
+    %p_chk2:i64 = add.i64 %p_chk %pb_err
+    %p_chk3:i64 = sub.i64 %p_chk2 %pb_oki
+
+    io.write_str @s_lbl_str
+    io.write_i64 %flags
+    io.write_str @s_lbl_parse
+    io.write_i64 %p_chk3
+    io.write_nl
+
+    # 4. trim_ascii_ws + format_i64
+    %wp:i64 = str.ptr @s_ws
+    %wl:i64 = str.len @s_ws
+    call.void @str::str_trim_ascii_ws(%wp, %wl, %out_slice)
+    %tp:i64 = field.load @res::Slice.ptr %out_slice
+    %tl:i64 = field.load @res::Slice.len %out_slice
+
+    call.void @res::buf_init(%fmt_buf, %fmt_mem, %c64)
+    %neg42:i64 = const.i64 -42007
+    %fmt_ok:bool = call @str::str_format_i64(%fmt_buf, %neg42)
+    %fp:i64 = field.load @res::ByteBuf.ptr %fmt_buf
+    %fl:i64 = field.load @res::ByteBuf.len %fmt_buf
+    %fmt_oki:i64 = call @bool_to_i64(%fmt_ok)
+
+    io.write_str @s_lbl_trim
+    io.write_buf %tp %tl
+    io.write_str @s_lbl_fmt
+    io.write_buf %fp %fl
+    io.write_nl
+
+    # 5. UTF-8 char length & count
+    %up:i64 = str.ptr @s_utf8
+    %ul:i64 = str.len @s_utf8
+    %ucnt:i64 = call @str::str_utf8_count(%up, %ul)
+    %c_e3:i64 = const.i64 227
+    %clen3:i64 = call @str::str_utf8_char_len(%c_e3)
+    %c_ff:i64 = const.i64 255
+    %clen_bad:i64 = call @str::str_utf8_char_len(%c_ff)
+    %u_sum:i64 = add.i64 %ucnt %clen3
+    %u_sum2:i64 = add.i64 %u_sum %clen_bad
+
+    io.write_str @s_lbl_utf8
+    io.write_i64 %u_sum2
+    io.write_nl
+
+    # 6. path_join, path_basename_off, path_dirname_len
+    %dp:i64 = str.ptr @s_dir
+    %dl:i64 = str.len @s_dir
+    %fip:i64 = str.ptr @s_file
+    %fil:i64 = str.len @s_file
+    call.void @res::buf_init(%path_buf, %path_mem, %c64)
+    %pj_ok:bool = call @str::path_join(%path_buf, %dp, %dl, %fip, %fil)
+    %pjp:i64 = field.load @res::ByteBuf.ptr %path_buf
+    %pjl:i64 = field.load @res::ByteBuf.len %path_buf
+    %bn:i64 = call @str::path_basename_off(%pjp, %pjl)
+    %dn:i64 = call @str::path_dirname_len(%pjp, %pjl)
+    %pj_oki:i64 = call @bool_to_i64(%pj_ok)
+
+    io.write_str @s_lbl_path
+    io.write_buf %pjp %pjl
+    io.write_str @s_lbl_bn
+    io.write_i64 %bn
+    io.write_str @s_lbl_dn
+    io.write_i64 %dn
+    io.write_nl
+
+    %ok_both:i64 = add.i64 %fmt_oki %pj_oki
+    %c2:i64 = const.i64 2
+    %exit:i64 = sub.i64 %c2 %ok_both
+    ret.i64 %exit
+end

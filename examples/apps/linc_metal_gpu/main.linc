@@ -1,0 +1,173 @@
+module linc_metal_gpu
+
+import "std/sys.linc" as sys
+import "std/objc.linc" as objc
+import "std/metal.linc" as mtl
+
+# 1,048,576-element Apple Silicon Metal GPU Compute Kernel compiled & dispatched from pure linc!
+const @msl_source:str = "#include <metal_stdlib>\nusing namespace metal;\nkernel void linc_gpu_mix(device const uint* a [[buffer(0)]], device const uint* b [[buffer(1)]], device uint* out [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n    uint x = a[gid] * 2654435761u + b[gid];\n    x ^= (x >> 13);\n    x *= 1597334677u;\n    out[gid] = x ^ (gid * 73856093u);\n}\n"
+const @fn_name:str = "linc_gpu_mix"
+
+const @lbl_gpu:str = "gpu="
+const @lbl_n:str = " elems="
+const @lbl_us:str = " gpu_us="
+const @lbl_mis:str = " mismatches="
+const @lbl_hash:str = " fnv64="
+
+fn @cpu_ref_mix(%a:i64, %b:i64, %gid:i64) -> i64 eff[pure]
+  block @entry
+    %m32:i64 = const.i64 4294967295
+    %k1:i64 = const.i64 2654435761
+    %k2:i64 = const.i64 1597334677
+    %k3:i64 = const.i64 73856093
+    %s13:i64 = const.i64 13
+    %p1:i64 = mul.i64 %a %k1
+    %x0:i64 = add.i64 %p1 %b
+    %x1:i64 = and.i64 %x0 %m32
+    %sh:i64 = ushr.i64 %x1 %s13
+    %x2:i64 = xor.i64 %x1 %sh
+    %x3:i64 = mul.i64 %x2 %k2
+    %x4:i64 = and.i64 %x3 %m32
+    %gmul:i64 = mul.i64 %gid %k3
+    %g32:i64 = and.i64 %gmul %m32
+    %out:i64 = xor.i64 %x4 %g32
+    ret.i64 %out
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %err_p:i64 = stack.alloc 8 8
+    %grid_p:i64 = stack.alloc.struct @mtl::MTLSize
+    %tg_p:i64 = stack.alloc.struct @mtl::MTLSize
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %two:i64 = const.i64 2
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+
+    %dev:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %has_dev:bool = ne.i64 %dev %z
+    cbr %has_dev @init_metal @fail_exit
+
+  block @init_metal
+    %gpu_name:i64 = call @mtl::mtl_device_name_utf8(%dev)
+    %gpu_name_len:i64 = call @sys::c_strlen(%gpu_name)
+    %queue:i64 = call @mtl::mtl_new_queue(%dev)
+
+    %src_p:i64 = str.ptr @msl_source
+    %fn_p:i64 = str.ptr @fn_name
+    %pso:i64 = call @mtl::mtl_compile_pso(%dev, %src_p, %fn_p, %err_p)
+    %pso_ok:bool = ne.i64 %pso %z
+    cbr %pso_ok @alloc_bufs @fail_dev(%dev, %queue)
+
+  block @alloc_bufs
+    # 1,048,576 u32 elements = 4,194,304 bytes per unified-memory shared buffer
+    %count:i64 = const.i64 1048576
+    %bytes:i64 = const.i64 4194304
+    %buf_a:i64 = call @mtl::mtl_new_shared_buffer(%dev, %bytes)
+    %buf_b:i64 = call @mtl::mtl_new_shared_buffer(%dev, %bytes)
+    %buf_out:i64 = call @mtl::mtl_new_shared_buffer(%dev, %bytes)
+    %pa:i64 = call @mtl::mtl_buffer_contents(%buf_a)
+    %pb:i64 = call @mtl::mtl_buffer_contents(%buf_b)
+    %po:i64 = call @mtl::mtl_buffer_contents(%buf_out)
+    br @fill_loop(%z)
+
+  block @fill_loop(%fi:i64)
+    %fdone:bool = ge.i64 %fi %count
+    cbr %fdone @dispatch_gpu @fill_step
+
+  block @fill_step
+    %c4:i64 = const.i64 4
+    %off:i64 = mul.i64 %fi %c4
+    %c17:i64 = const.i64 17
+    %c31:i64 = const.i64 31
+    %c13:i64 = const.i64 13
+    %va0:i64 = mul.i64 %fi %c17
+    %va:i64 = add.i64 %va0 %c13
+    %vb0:i64 = mul.i64 %fi %c31
+    %vb:i64 = xor.i64 %vb0 %c17
+    mem.store.u32 %pa %off %va
+    mem.store.u32 %pb %off %vb
+    mem.store.u32 %po %off %z
+    %nfi:i64 = add.i64 %fi %one
+    br @fill_loop(%nfi)
+
+  block @dispatch_gpu
+    %t0:i64 = call @sys::sys_uptime_ns()
+    %cb:i64 = call @mtl::mtl_command_buffer(%queue)
+    %enc:i64 = call @mtl::mtl_compute_encoder(%cb)
+    call.void @mtl::mtl_set_pso(%enc, %pso)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_a, %z, %z)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_b, %z, %one)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_out, %z, %two)
+
+    %tg_w:i64 = const.i64 256
+    call.void @mtl::mtl_size_set(%grid_p, %count, %one, %one)
+    call.void @mtl::mtl_size_set(%tg_p, %tg_w, %one, %one)
+
+    call.void @mtl::mtl_dispatch_threads(%enc, %grid_p, %tg_p)
+    call.void @mtl::mtl_end_encoding(%enc)
+    call.void @mtl::mtl_commit(%cb)
+    call.void @mtl::mtl_wait_completed(%cb)
+    %t1:i64 = call @sys::sys_uptime_ns()
+    %dt_ns:i64 = sub.i64 %t1 %t0
+    %c1000:i64 = const.i64 1000
+    %dt_us:i64 = div.i64 %dt_ns %c1000
+
+    # Verify ALL 1,048,576 GPU results bit-for-bit on CPU + compute 64-bit FNV-1a hash
+    %fnv_init:i64 = const.i64 -3750763034362895579
+    br @verify_loop(%z, %z, %fnv_init)
+
+  block @verify_loop(%vi:i64, %mis:i64, %hash:i64)
+    %vdone:bool = ge.i64 %vi %count
+    cbr %vdone @finish(%mis, %hash) @verify_step
+
+  block @verify_step
+    %c4v:i64 = const.i64 4
+    %voff:i64 = mul.i64 %vi %c4v
+    %va_v:i64 = mem.load.u32 %pa %voff
+    %vb_v:i64 = mem.load.u32 %pb %voff
+    %got_v:i64 = mem.load.u32 %po %voff
+    %exp_v:i64 = call @cpu_ref_mix(%va_v, %vb_v, %vi)
+    %eq_v:bool = eq.i64 %got_v %exp_v
+    %inc:i64 = select.i64 %eq_v %z %one
+    %nmis:i64 = add.i64 %mis %inc
+    %fnv_prime:i64 = const.i64 1099511628211
+    %h0:i64 = xor.i64 %hash %got_v
+    %nhash:i64 = mul.i64 %h0 %fnv_prime
+    %nvi:i64 = add.i64 %vi %one
+    br @verify_loop(%nvi, %nmis, %nhash)
+
+  block @finish(%final_mis:i64, %final_hash:i64)
+    io.write_str @lbl_gpu
+    io.write_buf %gpu_name %gpu_name_len
+    io.write_str @lbl_n
+    io.write_i64 %count
+    io.write_str @lbl_us
+    io.write_i64 %dt_us
+    io.write_str @lbl_mis
+    io.write_i64 %final_mis
+    io.write_str @lbl_hash
+    io.write_i64 %final_hash
+    io.write_nl
+
+    call.void @objc::objc_release(%buf_out)
+    call.void @objc::objc_release(%buf_b)
+    call.void @objc::objc_release(%buf_a)
+    call.void @objc::objc_release(%pso)
+    call.void @objc::objc_release(%queue)
+    call.void @objc::objc_release(%dev)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+
+    %ok_all:bool = eq.i64 %final_mis %z
+    %ret_c:i64 = select.i64 %ok_all %z %one
+    ret.i64 %ret_c
+
+  block @fail_dev(%d:i64, %q:i64)
+    call.void @objc::objc_release(%q)
+    call.void @objc::objc_release(%d)
+    br @fail_exit
+
+  block @fail_exit
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %one
+end

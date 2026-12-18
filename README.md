@@ -10,7 +10,7 @@
 <p align="center">
   <img src="docs/linc-cockpit-demo.gif" alt="LincCockpit live pure-linc .dylib plugin hot-swap demo" width="860" />
   <br />
-  <sub><em>LincCockpit</em> — pure <code>linc</code> macOS app (<code>WKWebView</code> + SQLite + live <code>dlclose → dlopen</code> hot-swapping of 3 pure-<code>linc</code> <code>.dylib</code> plugins inside <code>Contents/Frameworks/</code>).</sub>
+  <sub><em>LincCockpit</em> — pure <code>linc</code> macOS app (<code>WKWebView</code> + SQLite + live <code>dlclose → dlopen</code> hot-swapping of 3 pure-<code>linc</code> <code>.dylib</code> plugins inside <code>Contents/Frameworks/</code>). <strong>Animated GIF — click to play if paused.</strong></sub>
 </p>
 
 ---
@@ -73,13 +73,13 @@ Running `./bin/linc check examples/bad_contract.linc --json` immediately exits n
 
 ## Showcase Gallery
 
-All windows below are native Apple Silicon macOS binaries emitted directly by `linc` with zero `clang`, `ld`, or LLVM dependencies.
+All windows below are native Apple Silicon macOS binaries emitted directly by `linc` with zero `clang`, `ld`, or LLVM dependencies. Animated GIFs play automatically — **click to play** if paused by browser or reduced-motion settings.
 
-| `LincCockpit` (EN UI — `WKWebView` + `.dylib` hot-swap + SQLite) | `LincMetalWindow` (60fps Metal GPU compute raymarcher) |
+| `LincCockpit` (EN UI — `WKWebView` + `.dylib` hot-swap + SQLite · GIF, click to play) | `LincMetalWindow` (60fps Metal GPU raymarcher · GIF, click to play) |
 |---|---|
-| ![LincCockpit EN](docs/linc-cockpit-en.png) | ![LincMetalWindow live GPU raymarcher](docs/linc-metal-window.gif) |
+| ![LincCockpit EN live demo](docs/linc-cockpit-demo.gif) | ![LincMetalWindow live GPU raymarcher](docs/linc-metal-window.gif) |
 
-| `LincLiveStudio` (4-core `pthread` + ARMv8.1 LSE atomic raytracer) | `LincWebViewDemo` (Native `WKWebView` + `WKScriptMessageHandler`) |
+| `LincLiveStudio` (4-core `pthread` + LSE atomic raytracer · GIF, click to play) | `LincWebViewDemo` (Native `WKWebView` + `WKScriptMessageHandler`) |
 |---|---|
 | ![LincLiveStudio live 4-core raytracer](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 

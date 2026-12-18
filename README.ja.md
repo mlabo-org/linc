@@ -8,9 +8,9 @@
 > **実験的・未監査のコンパイラ**: `linc` は設計検証および個人開発向けの実験プロジェクトです。既定でメモリ安全ではなく、形式検証もセキュリティ監査も受けていません。信頼できない入力の処理や、本番環境のセキュリティ境界には使用しないでください。
 
 <p align="center">
-  <img src="docs/linc-cockpit-demo.gif" alt="LincCockpit 純 linc 製 .dylib プラグインのライブホットスワップ実演" width="860" />
+  <img src="docs/linc-cockpit-ja-demo.gif" alt="LincCockpit 日本語 UI 純 linc 製 .dylib プラグインのライブホットスワップ実演" width="860" />
   <br />
-  <sub><em>LincCockpit</em> — 純 <code>linc</code> 製 macOS アプリ（<code>WKWebView</code> ＋ SQLite ＋ <code>Contents/Frameworks/</code> 内の純 <code>linc</code> 製 <code>.dylib</code> プラグイン 3 本を <code>dlclose → dlopen</code> でライブ差し替え）。</sub>
+  <sub><em>LincCockpit</em> — 純 <code>linc</code> 製 macOS アプリ（<code>WKWebView</code> ＋ SQLite ＋ <code>Contents/Frameworks/</code> 内の純 <code>linc</code> 製 <code>.dylib</code> プラグイン 3 本を <code>dlclose → dlopen</code> でライブ差し替え）。<strong>アニメ GIF（止まっている場合はクリックで再生 / Click to play）</strong></sub>
 </p>
 
 ---
@@ -73,13 +73,13 @@ end
 
 ## ショーケースギャラリー
 
-以下のウィンドウはすべて、`clang`・`ld`・LLVM に一切依存せず `linc` から直接生成された Apple Silicon macOS ネイティブバイナリです。
+以下のウィンドウはすべて、`clang`・`ld`・LLVM に一切依存せず `linc` から直接生成された Apple Silicon macOS ネイティブバイナリです。アニメ GIF は自動再生されます（視差効果を減らす設定等で止まっている場合は **クリックで再生 / Click to play**）。
 
-| `LincCockpit`（JA UI — `WKWebView` ＋ `.dylib` 差し替え ＋ SQLite） | `LincMetalWindow`（60fps Metal GPU レイマーチ描画） |
+| `LincCockpit`（JA UI — `WKWebView` ＋ `.dylib` 差し替え ＋ SQLite・GIF / クリックで再生） | `LincMetalWindow`（60fps Metal GPU レイマーチ・GIF / クリックで再生） |
 |---|---|
-| ![LincCockpit JA](docs/linc-cockpit-ja.png) | ![LincMetalWindow ライブ GPU レイマーチ](docs/linc-metal-window.gif) |
+| ![LincCockpit JA ライブデモ](docs/linc-cockpit-ja-demo.gif) | ![LincMetalWindow ライブ GPU レイマーチ](docs/linc-metal-window.gif) |
 
-| `LincLiveStudio`（4 コア `pthread` ＋ ARMv8.1 LSE アトミック レイトレーサ） | `LincWebViewDemo`（ネイティブ `WKWebView` ＋ `WKScriptMessageHandler`） |
+| `LincLiveStudio`（4 コア `pthread` ＋ LSE アトミック レイトレーサ・GIF / クリックで再生） | `LincWebViewDemo`（ネイティブ `WKWebView` ＋ `WKScriptMessageHandler`） |
 |---|---|
 | ![LincLiveStudio ライブ 4 コア レイトレーサ](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 

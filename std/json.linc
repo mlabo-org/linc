@@ -76,6 +76,17 @@ end
 
 pub fn @json_stringify_utf8(%obj:i64, %pretty:bool, %err_out:i64) -> i64 eff[io]
   block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %opts:i64 = select.i64 %pretty %one %z
+    %res:i64 = call @json_stringify_utf8_opts(%obj, %opts, %err_out)
+    ret.i64 %res
+end
+
+# Serialize JSON object with explicit NSJSONWritingOptions bitmask
+# (e.g. 1=PrettyPrinted, 2=SortedKeys, 8=WithoutEscapingSlashes; 11=all three).
+pub fn @json_stringify_utf8_opts(%obj:i64, %opts:i64, %err_out:i64) -> i64 eff[io]
+  block @entry
     call.void @clear_err_out(%err_out)
     %z:i64 = const.i64 0
     %obj_nil:bool = eq.i64 %obj %z
@@ -88,8 +99,6 @@ pub fn @json_stringify_utf8(%obj:i64, %pretty:bool, %err_out:i64) -> i64 eff[io]
     %valid:bool = call @msg_bool1(%c_json, %sel_valid, %obj)
     cbr %valid @encode @ret_nil
   block @encode
-    %one:i64 = const.i64 1
-    %opts:i64 = select.i64 %pretty %one %z
     %sn_dwj:i64 = str.ptr @sel_data_with_json_obj
     %sel_dwj:i64 = call @objc::sel_registerName(%sn_dwj)
     %data:i64 = call @objc::objc_msg3(%c_json, %sel_dwj, %obj, %opts, %err_out)

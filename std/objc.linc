@@ -1,9 +1,23 @@
 module std_objc
 
 const @std_objc_cls_nsstring:str = "NSString"
+const @std_objc_cls_nsnumber:str = "NSNumber"
+const @std_objc_cls_nsmdict:str = "NSMutableDictionary"
+const @std_objc_cls_nsmarr:str = "NSMutableArray"
 const @std_objc_sel_str_utf8:str = "stringWithUTF8String:"
 const @std_objc_sel_utf8:str = "UTF8String"
 const @std_objc_sel_len:str = "length"
+const @std_objc_sel_alloc:str = "alloc"
+const @std_objc_sel_init:str = "init"
+const @std_objc_sel_dict:str = "dictionary"
+const @std_objc_sel_array:str = "array"
+const @std_objc_sel_set_obj_key:str = "setObject:forKey:"
+const @std_objc_sel_add_obj:str = "addObject:"
+const @std_objc_sel_count:str = "count"
+const @std_objc_sel_obj_at:str = "objectAtIndex:"
+const @std_objc_sel_num_i64:str = "numberWithLongLong:"
+const @std_objc_sel_num_f64:str = "numberWithDouble:"
+const @std_objc_sel_num_bool:str = "numberWithBool:"
 const @std_objc_sel_retain:str = "retain"
 const @std_objc_sel_autorelease:str = "autorelease"
 const @std_objc_sel_release:str = "release"
@@ -35,6 +49,8 @@ pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_f64_0(%recv:i64, %sel:i64) ->
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_rect1(%recv:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64) -> i64 as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_rect_u64_u64_bool(%recv:i64, %sel:i64, %x:f64, %y:f64, %w:f64, %h:f64, %style:i64, %backing:i64, %defer:bool) -> i64 as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_f64_2(%recv:i64, %sel:i64, %a:f64, %b:f64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_f64_1(%recv:i64, %sel:i64, %a:f64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool_arg1(%recv:i64, %sel:i64, %b:bool) -> i64 as "_objc_msgSend"
 pub extern "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" fn @NSStringFromSelector(%sel:i64) -> i64
 
 pub fn @objc_nsstring(%cstr:i64) -> i64 eff[io]
@@ -98,4 +114,183 @@ pub fn @objc_autorelease(%obj:i64) -> i64 eff[io]
     ret.i64 %r
   block @ret_nil
     ret.i64 %z
+end
+
+pub fn @objc_call0(%recv:i64, %sel_cstr:i64) -> i64 eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    %r:i64 = call @objc_msg0(%recv, %sel)
+    ret.i64 %r
+end
+
+pub fn @objc_call1(%recv:i64, %sel_cstr:i64, %a0:i64) -> i64 eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    %r:i64 = call @objc_msg1(%recv, %sel, %a0)
+    ret.i64 %r
+end
+
+pub fn @objc_call2(%recv:i64, %sel_cstr:i64, %a0:i64, %a1:i64) -> i64 eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    %r:i64 = call @objc_msg2(%recv, %sel, %a0, %a1)
+    ret.i64 %r
+end
+
+pub fn @objc_call_void0(%recv:i64, %sel_cstr:i64) -> void eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    call.void @objc_msg_void0(%recv, %sel)
+    ret.void
+end
+
+pub fn @objc_call_void1(%recv:i64, %sel_cstr:i64, %a0:i64) -> void eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    call.void @objc_msg_void1(%recv, %sel, %a0)
+    ret.void
+end
+
+pub fn @objc_call_void2(%recv:i64, %sel_cstr:i64, %a0:i64, %a1:i64) -> void eff[io]
+  block @entry
+    %sel:i64 = call @sel_registerName(%sel_cstr)
+    call.void @objc_msg_void2(%recv, %sel, %a0, %a1)
+    ret.void
+end
+
+pub fn @objc_alloc_init(%cls_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cls:i64 = call @objc_getClass(%cls_cstr)
+    %nil:bool = eq.i64 %cls %z
+    cbr %nil @ret_nil @do_init
+  block @do_init
+    %sa:i64 = str.ptr @std_objc_sel_alloc
+    %si:i64 = str.ptr @std_objc_sel_init
+    %raw:i64 = call @objc_call0(%cls, %sa)
+    %obj:i64 = call @objc_call0(%raw, %si)
+    ret.i64 %obj
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @objc_nsstring_len(%ns:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %nil:bool = eq.i64 %ns %z
+    cbr %nil @ret_z @go
+  block @go
+    %sl:i64 = str.ptr @std_objc_sel_len
+    %n:i64 = call @objc_call0(%ns, %sl)
+    ret.i64 %n
+  block @ret_z
+    ret.i64 %z
+end
+
+pub fn @objc_mdict_new() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsmdict
+    %cls:i64 = call @objc_getClass(%cn)
+    %sd:i64 = str.ptr @std_objc_sel_dict
+    %d:i64 = call @objc_call0(%cls, %sd)
+    ret.i64 %d
+end
+
+pub fn @objc_mdict_set(%dict:i64, %key_obj:i64, %val_obj:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %nil_k:bool = eq.i64 %key_obj %z
+    %nil_v:bool = eq.i64 %val_obj %z
+    %skip:bool = or.bool %nil_k %nil_v
+    cbr %skip @done @do_set
+  block @do_set
+    %sk:i64 = str.ptr @std_objc_sel_set_obj_key
+    call.void @objc_call_void2(%dict, %sk, %val_obj, %key_obj)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @objc_mdict_set_cstr_key(%dict:i64, %key_cstr:i64, %val_obj:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %nil_v:bool = eq.i64 %val_obj %z
+    cbr %nil_v @done @do_set
+  block @do_set
+    %k:i64 = call @objc_nsstring(%key_cstr)
+    call.void @objc_mdict_set(%dict, %k, %val_obj)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @objc_marr_new() -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsmarr
+    %cls:i64 = call @objc_getClass(%cn)
+    %sa:i64 = str.ptr @std_objc_sel_array
+    %arr:i64 = call @objc_call0(%cls, %sa)
+    ret.i64 %arr
+end
+
+pub fn @objc_marr_add(%arr:i64, %obj:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %nil:bool = eq.i64 %obj %z
+    cbr %nil @done @do_add
+  block @do_add
+    %sa:i64 = str.ptr @std_objc_sel_add_obj
+    call.void @objc_call_void1(%arr, %sa, %obj)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @objc_arr_count(%arr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %nil:bool = eq.i64 %arr %z
+    cbr %nil @ret_z @go
+  block @go
+    %sc:i64 = str.ptr @std_objc_sel_count
+    %n:i64 = call @objc_call0(%arr, %sc)
+    ret.i64 %n
+  block @ret_z
+    ret.i64 %z
+end
+
+pub fn @objc_arr_get(%arr:i64, %idx:i64) -> i64 eff[io]
+  block @entry
+    %so:i64 = str.ptr @std_objc_sel_obj_at
+    %v:i64 = call @objc_call1(%arr, %so, %idx)
+    ret.i64 %v
+end
+
+pub fn @objc_num_i64(%v:i64) -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsnumber
+    %cls:i64 = call @objc_getClass(%cn)
+    %sn:i64 = str.ptr @std_objc_sel_num_i64
+    %n:i64 = call @objc_call1(%cls, %sn, %v)
+    ret.i64 %n
+end
+
+pub fn @objc_num_f64(%v:f64) -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsnumber
+    %cls:i64 = call @objc_getClass(%cn)
+    %sn:i64 = str.ptr @std_objc_sel_num_f64
+    %sel:i64 = call @sel_registerName(%sn)
+    %n:i64 = call @objc_msg_f64_1(%cls, %sel, %v)
+    ret.i64 %n
+end
+
+pub fn @objc_num_bool(%v:bool) -> i64 eff[io]
+  block @entry
+    %cn:i64 = str.ptr @std_objc_cls_nsnumber
+    %cls:i64 = call @objc_getClass(%cn)
+    %sn:i64 = str.ptr @std_objc_sel_num_bool
+    %sel:i64 = call @sel_registerName(%sn)
+    %n:i64 = call @objc_msg_bool_arg1(%cls, %sel, %v)
+    ret.i64 %n
 end

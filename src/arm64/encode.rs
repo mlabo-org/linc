@@ -83,7 +83,7 @@ pub(super) const VREG_CALLER_POOL: &[u32] = &[
 pub(super) const VREG_CALLEE_POOL: &[u32] = &[8, 9, 10, 11, 12, 13, 14, 15];
 
 pub(super) const OUT_BUF_CAP: u32 = 8192; // 8 KiB BSS stdout buffer (page is 16 KiB)
-pub(super) const BSS_OUT_BUF_OFF: u32 = 32; // [0]=out_len, [8]=argc, [16]=argv, [24]=envp, [32..]=out_buf
+pub(super) const BSS_OUT_BUF_OFF: u32 = 48; // [0]=out_len, [8]=argc, [16]=argv, [24]=envp, [32]=dbg_live_allocs, [40]=dbg_live_bytes, [48..]=out_buf
 
 // ARM64 condition codes
 pub(super) const COND_EQ: u32 = 0x0;

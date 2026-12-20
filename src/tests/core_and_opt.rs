@@ -1103,3 +1103,153 @@ fn test_check_cache_json_reports_cached_flag() {
     let partial = crate::check_report_to_json(true, &[], 2, 10, Some((20, 5)));
     assert!(partial.contains("\"cached\": false"), "json: {}", partial);
 }
+
+#[test]
+fn test_debug_checks_heap_leak_report_and_release_clean() {
+    // Regression test for LANG-001b: `--debug-checks` tracks live `mem.alloc` / `mem.free`
+    // atomically and emits JSON leak summary to stderr on exit iff leaks remain; `--release`
+    // emits zero leak-tracking symbols or stderr output.
+    let leak_src = r#"module leak_test
+fn @main() -> i64 eff[io]
+  block @entry
+    %s1:i64 = const.i64 4096
+    %s2:i64 = const.i64 8192
+    %p1:i64 = mem.alloc %s1
+    %p2:i64 = mem.alloc %s2
+    mem.free %p1 %s1
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let clean_src = r#"module clean_test
+fn @main() -> i64 eff[io]
+  block @entry
+    %s1:i64 = const.i64 4096
+    %p1:i64 = mem.alloc %s1
+    mem.free %p1 %s1
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+
+    let leak_prog = crate::frontend::parse_program(leak_src).expect("parse leak");
+    let dbg_img = arm64::compile_program_with_options(
+        &leak_prog,
+        arm64::CompileOptions { debug_checks: true, ..Default::default() },
+    )
+    .expect("compile leak dbg");
+    let mut dbg_bin = env::temp_dir();
+    dbg_bin.push(format!("linc_test_leak_dbg_{}", process::id()));
+    macho::write_macho_arm64_ex(&dbg_bin, &dbg_img.bytes, &dbg_img.imports, &dbg_img.symbols, dbg_img.bss_size)
+        .expect("macho leak dbg");
+    let out = Command::new(&dbg_bin).output().expect("run leak dbg");
+    let _ = fs::remove_file(&dbg_bin);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr_str = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr_str.contains("{\"linc_leak\":{\"live_allocs\":1,\"live_bytes\":8192}}"),
+        "expected leak JSON on stderr, got: {:?}",
+        stderr_str
+    );
+
+    // Clean program with `--debug-checks` must produce empty stderr.
+    let clean_prog = crate::frontend::parse_program(clean_src).expect("parse clean");
+    let clean_img = arm64::compile_program_with_options(
+        &clean_prog,
+        arm64::CompileOptions { debug_checks: true, ..Default::default() },
+    )
+    .expect("compile clean dbg");
+    let mut clean_bin = env::temp_dir();
+    clean_bin.push(format!("linc_test_clean_dbg_{}", process::id()));
+    macho::write_macho_arm64_ex(&clean_bin, &clean_img.bytes, &clean_img.imports, &clean_img.symbols, clean_img.bss_size)
+        .expect("macho clean dbg");
+    let out_c = Command::new(&clean_bin).output().expect("run clean dbg");
+    let _ = fs::remove_file(&clean_bin);
+    assert_eq!(out_c.status.code(), Some(0));
+    assert!(
+        out_c.stderr.is_empty(),
+        "clean program must not emit leak report, got: {:?}",
+        String::from_utf8_lossy(&out_c.stderr)
+    );
+
+    // Release build (`debug_checks = false`) must have zero `__linc_leak_report` symbol and empty stderr.
+    let rel_img = arm64::compile_program_with_options(
+        &leak_prog,
+        arm64::CompileOptions { debug_checks: false, ..Default::default() },
+    )
+    .expect("compile leak rel");
+    assert!(
+        !rel_img.symbols.iter().any(|(name, _)| name == "__linc_leak_report"),
+        "release build must not contain __linc_leak_report"
+    );
+}
+
+#[test]
+fn test_std_objc_collection_and_selector_helpers_native() {
+    // Regression test for LANG-001a: std/objc.linc collection, number, and selector helpers.
+    let dir = env::temp_dir().join(format!("linc_test_std_objc_{}", process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let main_path = dir.join("main.linc");
+    let src = r#"module test_std_objc
+import "std/objc.linc" as objc
+
+const @k_num:str = "num"
+const @k_flt:str = "flt"
+const @k_flg:str = "flg"
+const @s_hello:str = "hello"
+const @cls_nsobj:str = "NSObject"
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %arr:i64 = call @objc::objc_marr_new()
+    %s:i64 = str.ptr @s_hello
+    %ns:i64 = call @objc::objc_nsstring(%s)
+    %slen:i64 = call @objc::objc_nsstring_len(%ns)
+    call.void @objc::objc_marr_add(%arr, %ns)
+    %n42:i64 = const.i64 42
+    %num:i64 = call @objc::objc_num_i64(%n42)
+    call.void @objc::objc_marr_add(%arr, %num)
+    %cnt:i64 = call @objc::objc_arr_count(%arr)
+
+    %d:i64 = call @objc::objc_mdict_new()
+    %kn:i64 = str.ptr @k_num
+    %kf:i64 = str.ptr @k_flt
+    %kb:i64 = str.ptr @k_flg
+    %fv:f64 = const.f64 3.5
+    %nf:i64 = call @objc::objc_num_f64(%fv)
+    %tb:bool = const.bool true
+    %nb:i64 = call @objc::objc_num_bool(%tb)
+    call.void @objc::objc_mdict_set_cstr_key(%d, %kn, %num)
+    call.void @objc::objc_mdict_set_cstr_key(%d, %kf, %nf)
+    call.void @objc::objc_mdict_set_cstr_key(%d, %kb, %nb)
+    %dcnt:i64 = call @objc::objc_arr_count(%d)
+
+    %co:i64 = str.ptr @cls_nsobj
+    %obj:i64 = call @objc::objc_alloc_init(%co)
+    call.void @objc::objc_release(%obj)
+
+    %sum1:i64 = add.i64 %slen %cnt
+    %sum2:i64 = add.i64 %sum1 %dcnt
+    io.write_i64 %sum2
+    io.write_nl
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    fs::write(&main_path, src).expect("write std_objc test");
+    let mut roots = std::collections::BTreeMap::new();
+    roots.insert("std".to_string(), std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("std"));
+    let prog = crate::frontend::load_program_with_roots(&main_path, &roots).expect("load std_objc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let img = arm64::compile_program(&prog).expect("compile std_objc");
+    let bin = dir.join("std_objc_bin");
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size).expect("macho");
+    let (code, stdout) = run_native_binary(&bin).expect("run std_objc");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(code, 0);
+    // slen("hello")=5 + arr_count=2 + dict_count=3 = 10
+    assert_eq!(stdout, "10\n");
+}

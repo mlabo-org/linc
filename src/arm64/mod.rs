@@ -172,6 +172,9 @@ impl DebugCollector {
             ("__dbg_j_at", b" @\0"),
             ("__dbg_j_comma_q", b",\"\0"),
             ("__dbg_j_end", b"]}\n\0"),
+            ("__dbg_leak_prefix", b"{\"linc_leak\":{\"live_allocs\":\0"),
+            ("__dbg_leak_bytes", b",\"live_bytes\":\0"),
+            ("__dbg_leak_end", b"}}\n\0"),
         ];
         for &(lbl, bytes) in static_frags {
             rodata_labels.push((lbl.to_string(), rodata.len()));
@@ -228,7 +231,8 @@ pub fn compile_program_with_options(
 
     let mut needs = scan_runtime_needs(prog);
     needs.debug_checks = opts.debug_checks;
-    let needs_runtime_bss = needs.io_buf || needs.os_args || needs.os_env;
+    let track_leaks = opts.debug_checks && (needs.alloc || needs.free);
+    let needs_runtime_bss = needs.io_buf || needs.os_args || needs.os_env || track_leaks;
     let struct_layouts = compute_struct_layouts(&prog.structs).map_err(|ds| {
         ds.into_iter()
             .map(|d| d.message)
@@ -265,7 +269,7 @@ pub fn compile_program_with_options(
             em.str_uoff(R1, R9, 2);
             em.str_uoff(R2, R9, 3);
         }
-        if needs.io_buf {
+        if needs.io_buf || track_leaks {
             em.stp_fp_lr_pre();
             em.mov_from_sp(X29);
             em.str_pre16(R19);
@@ -275,7 +279,12 @@ pub fn compile_program_with_options(
             }
             em.bl("fn_main");
             em.mov_reg(R19, R0);
-            em.bl("__linc_flush");
+            if needs.io_buf {
+                em.bl("__linc_flush");
+            }
+            if track_leaks {
+                em.bl("__linc_leak_report");
+            }
             em.mov_reg(R0, R19);
             em.ldr_post16(R19);
             if !opts.debug_checks {

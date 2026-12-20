@@ -1054,3 +1054,52 @@ end
         redef_diags
     );
 }
+
+#[test]
+fn test_void_instruction_assigned_gives_clear_hint() {
+    // Regression test for DIAG-004: assigning a void-effect instruction (e.g. os.close, call.void,
+    // io.write_i64) must report a clear void-instruction diagnostic with an exact removal hint.
+    let cases = [
+        (
+            "os.close",
+            "module t\nfn @f(%fd:i64) -> i64 eff[io]\n  block @entry\n    %cl:i64 = os.close %fd\n    ret.i64 %fd\nend\n",
+            "Omit `%cl:i64 =` and write `os.close %fd` as a standalone statement.",
+        ),
+        (
+            "call.void",
+            "module t\nfn @g() -> void eff[pure]\n  block @entry\n    ret.void\nend\nfn @f() -> i64 eff[pure]\n  block @entry\n    %r:i64 = call.void @g()\n    %z:i64 = const.i64 0\n    ret.i64 %z\nend\n",
+            "Omit `%r:i64 =` and write `call.void @g()` as a standalone statement.",
+        ),
+        (
+            "io.write_i64",
+            "module t\nfn @f(%x:i64) -> i64 eff[io]\n  block @entry\n    %w:i64 = io.write_i64 %x\n    ret.i64 %x\nend\n",
+            "Omit `%w:i64 =` and write `io.write_i64 %x` as a standalone statement.",
+        ),
+    ];
+    for (op, src, expected_hint) in cases {
+        let errs = crate::frontend::parse_program(src).expect_err("must fail parse");
+        assert!(!errs.is_empty());
+        let err = &errs[0];
+        assert_eq!(err.code, "E_PARSE");
+        assert!(
+            err.message.contains(op) && err.message.contains("void instruction"),
+            "unexpected message for {}: {:?}",
+            op,
+            err
+        );
+        assert_eq!(err.fix_hint, expected_hint);
+    }
+}
+
+#[test]
+fn test_check_cache_json_reports_cached_flag() {
+    // Regression test for DIAG-003: full cache hit must expose `"cached": true` in JSON so
+    // `contract_samples_checked: 0` is unambiguously distinguished from a cold 0-sample run.
+    let full_hit = crate::check_report_to_json(true, &[], 0, 0, Some((25, 0)));
+    assert!(full_hit.contains("\"cached\": true"), "json: {}", full_hit);
+    assert!(full_hit.contains("\"cache_hits\": 25"), "json: {}", full_hit);
+    assert!(full_hit.contains("\"cache_misses\": 0"), "json: {}", full_hit);
+
+    let partial = crate::check_report_to_json(true, &[], 2, 10, Some((20, 5)));
+    assert!(partial.contains("\"cached\": false"), "json: {}", partial);
+}

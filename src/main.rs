@@ -106,7 +106,7 @@ pub(crate) fn check_program_with_cache(
     )
 }
 
-fn check_report_to_json(
+pub(crate) fn check_report_to_json(
     ok: bool,
     diags: &[Diagnostic],
     tests_passed: usize,
@@ -116,6 +116,7 @@ fn check_report_to_json(
     let Some((hits, misses)) = cache_stats else {
         return diagnostics_to_json(ok, diags, tests_passed, fuzz_checked);
     };
+    let fully_cached = hits > 0 && misses == 0;
     let mut out = String::new();
     out.push_str("{\n");
     out.push_str(&format!("  \"ok\": {},\n", ok));
@@ -126,6 +127,7 @@ fn check_report_to_json(
     ));
     out.push_str(&format!("  \"cache_hits\": {},\n", hits));
     out.push_str(&format!("  \"cache_misses\": {},\n", misses));
+    out.push_str(&format!("  \"cached\": {},\n", fully_cached));
     out.push_str("  \"diagnostics\": [");
     if !diags.is_empty() {
         out.push('\n');
@@ -371,10 +373,17 @@ fn cmd_check(args: &[String]) -> i32 {
         if module_mode {
             println!("OK (module): {}", target);
         } else if let Some((hits, misses)) = cache_stats {
-            println!(
-                "OK: {} (tests_passed={}, contract_samples_checked={}, cache_hits={}, cache_misses={})",
-                target, report.tests_passed, report.contract_samples_checked, hits, misses
-            );
+            if hits > 0 && misses == 0 {
+                println!(
+                    "OK: {} (cached: all {} modules skipped; tests_passed={}, contract_samples_checked={}, cache_hits={}, cache_misses={})",
+                    target, hits, report.tests_passed, report.contract_samples_checked, hits, misses
+                );
+            } else {
+                println!(
+                    "OK: {} (tests_passed={}, contract_samples_checked={}, cache_hits={}, cache_misses={})",
+                    target, report.tests_passed, report.contract_samples_checked, hits, misses
+                );
+            }
         } else {
             println!(
                 "OK: {} (tests_passed={}, contract_samples_checked={})",

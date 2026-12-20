@@ -842,6 +842,13 @@ pub(super) fn parse_assign_inst(line: &str, line_no: usize) -> Result<Inst, Diag
                     lhs: parse_var_name(parts[1], line_no)?,
                     rhs: parse_var_name(parts[2], line_no)?,
                 }
+            } else if is_void_opcode(op) {
+                return Err(Diagnostic::new(
+                    "E_PARSE",
+                    line_no,
+                    format!("`{}` is a void instruction and does not produce a value", op),
+                    format!("Omit `{} =` and write `{}` as a standalone statement.", lhs, rhs),
+                ));
             } else {
                 return Err(Diagnostic::new(
                     "E_PARSE",
@@ -854,4 +861,33 @@ pub(super) fn parse_assign_inst(line: &str, line_no: usize) -> Result<Inst, Diag
     };
 
     Ok(Inst { line: line_no, kind })
+}
+
+fn is_void_opcode(op: &str) -> bool {
+    matches!(
+        op,
+        "io.write_nl"
+            | "io.write_str"
+            | "io.write_buf"
+            | "io.write_i64"
+            | "io.err_str"
+            | "io.err_buf"
+            | "mem.free"
+            | "mem.store.u8"
+            | "mem.store.u16"
+            | "mem.store.u32"
+            | "mem.store.i64"
+            | "mem.store.f32"
+            | "mem.store.f64"
+            | "v128.store"
+            | "field.store"
+            | "field.elem_store"
+            | "atomic.fence"
+            | "atomic.store.i64"
+            | "os.close"
+            | "call.void"
+            | "call.sret"
+            | "call.ptr.void"
+            | "call.ptr.sret"
+    )
 }

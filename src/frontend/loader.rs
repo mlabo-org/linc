@@ -328,6 +328,33 @@ fn resolve_std_from_exe(exe: &Path, import_rel: &str) -> Option<PathBuf> {
     None
 }
 
+/// Locates the `std/` directory associated with the current workspace or canonical compiler binary.
+pub fn locate_std_dir() -> Option<PathBuf> {
+    if let Ok(cwd) = std::env::current_dir() {
+        let cand = cwd.join("std");
+        if cand.is_dir() {
+            if let Ok(c) = fs::canonicalize(&cand) {
+                return Some(c);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Ok(resolved) = fs::canonicalize(exe) {
+            if let Some(exe_dir) = resolved.parent() {
+                for anc in exe_dir.ancestors().take(4) {
+                    let cand = anc.join("std");
+                    if cand.is_dir() {
+                        if let Ok(c) = fs::canonicalize(&cand) {
+                            return Some(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::resolve_std_from_exe;

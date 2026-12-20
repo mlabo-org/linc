@@ -10,6 +10,6 @@ pub use canon::format_canonical;
 pub use loader::{load_module_for_interface_check, load_program_from_file};
 pub use loader::{
     load_module_for_interface_check_with_roots, load_program_with_roots,
-    load_program_with_roots_and_digests,
+    load_program_with_roots_and_digests, locate_std_dir,
 };
 pub use parser::parse_program;

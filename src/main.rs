@@ -158,6 +158,7 @@ fn main() {
         "verify" => cmd_verify(&args[2..]),
         "disasm" => cmd_disasm(&args[2..]),
         "bundle" => cmd_bundle(&args[2..]),
+        "std-index" => cmd_std_index(&args[2..]),
         "-h" | "--help" | "help" => {
             print_usage();
             0
@@ -179,10 +180,11 @@ fn print_usage() {
            linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]\n\
            linc canon <file.linc>\n\
            linc run <target> [--stdin <path>] [-- <args...>]\n\
-           linc build <target> -o <out_binary> [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]\n\
+           linc build <target> -o <out_binary> [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]\n\
            linc verify <target> [-o <out_binary>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]\n\
            linc disasm <target> [--release] [--debug-checks] [--no-opt]\n\
            linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]\n\
+           linc std-index [module] [--json]\n\
          \n\
          <target> may be a `.linc` file, a `linc.toml` file, or a directory containing `linc.toml`."
     );
@@ -487,9 +489,23 @@ fn cmd_build(args: &[String]) -> i32 {
         Ok(r) => r,
         Err(c) => return c,
     };
+    let cli_sign_identity = match parse_single_flag(flags, "--sign-identity") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
+    let cli_sign_identifier = match parse_single_flag(flags, "--sign-identifier") {
+        Ok(v) => v,
+        Err(c) => return c,
+    };
     let spec = match resolve_target(target, json_mode) {
         Ok(s) => s,
         Err(c) => return c,
+    };
+    let sign_identity = cli_sign_identity.unwrap_or_else(|| spec.sign.identity.clone());
+    let sign_identifier = cli_sign_identifier.or_else(|| spec.sign.identifier.clone());
+    let sign_opts = macho::SignOptions {
+        identity: &sign_identity,
+        identifier: sign_identifier.as_deref(),
     };
     let out_path = parse_out_flag(flags).unwrap_or_else(|| {
         if dylib_mode {
@@ -565,7 +581,7 @@ fn cmd_build(args: &[String]) -> i32 {
     };
 
     let emit_res = if let Some(ref iname) = dylib_install_name {
-        macho::write_macho_dylib_arm64(
+        macho::write_macho_dylib_arm64_signed(
             &out_path,
             &img.bytes,
             &img.imports,
@@ -574,9 +590,10 @@ fn cmd_build(args: &[String]) -> i32 {
             spec.min_macos,
             &rpaths,
             iname,
+            sign_opts,
         )
     } else {
-        macho::write_macho_arm64_with_options(
+        macho::write_macho_arm64_signed(
             &out_path,
             &img.bytes,
             &img.imports,
@@ -584,6 +601,7 @@ fn cmd_build(args: &[String]) -> i32 {
             img.bss_size,
             spec.min_macos,
             &rpaths,
+            sign_opts,
         )
     };
 
@@ -973,20 +991,24 @@ fn cmd_disasm(args: &[String]) -> i32 {
 }
 
 fn parse_install_name_flag(args: &[String]) -> Result<Option<String>, i32> {
+    parse_single_flag(args, "--install-name")
+}
+
+fn parse_single_flag(args: &[String], flag: &str) -> Result<Option<String>, i32> {
     let mut out = None;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--install-name" {
+        if args[i] == flag {
             if i + 1 >= args.len() {
-                eprintln!("missing name after `--install-name`");
+                eprintln!("missing value after `{}`", flag);
                 return Err(2);
             }
-            let name = &args[i + 1];
-            if name.is_empty() || name.bytes().any(|b| b == 0) {
-                eprintln!("invalid `--install-name` value");
+            let val = &args[i + 1];
+            if val.is_empty() || val.bytes().any(|b| b == 0) {
+                eprintln!("invalid `{}` value", flag);
                 return Err(2);
             }
-            out = Some(name.clone());
+            out = Some(val.clone());
             i += 2;
             continue;
         }
@@ -1090,4 +1112,214 @@ pub(crate) fn run_native_binary_full(
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     Ok((code, stdout, stderr))
+}
+
+fn format_param_sig(params: &[crate::ir::Param], is_variadic: bool) -> String {
+    let mut parts: Vec<String> = params
+        .iter()
+        .map(|p| format!("%{}:{}", p.name, p.abi_ty.as_str()))
+        .collect();
+    if is_variadic {
+        parts.push("...".to_string());
+    }
+    parts.join(", ")
+}
+
+fn cmd_std_index(args: &[String]) -> i32 {
+    let mut json_mode = false;
+    let mut filter_opt: Option<String> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => json_mode = true,
+            s if s.starts_with('-') => {
+                eprintln!("unknown flag `{}` for `linc std-index`", s);
+                return 2;
+            }
+            s => {
+                let norm = s
+                    .strip_prefix("std/")
+                    .unwrap_or(s)
+                    .strip_suffix(".linc")
+                    .unwrap_or(s)
+                    .to_string();
+                filter_opt = Some(norm);
+            }
+        }
+    }
+
+    let Some(std_dir) = frontend::locate_std_dir() else {
+        let msg = "failed to locate `std/` directory";
+        if json_mode {
+            println!("{{\"ok\":false,\"error\":{}}}", json_str(msg));
+        } else {
+            eprintln!("error: {}", msg);
+        }
+        return 1;
+    };
+
+    let Ok(entries) = fs::read_dir(&std_dir) else {
+        let msg = format!("failed to read `{}`", std_dir.display());
+        if json_mode {
+            println!("{{\"ok\":false,\"error\":{}}}", json_str(&msg));
+        } else {
+            eprintln!("error: {}", msg);
+        }
+        return 1;
+    };
+
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("linc") {
+            if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if let Some(ref flt) = filter_opt {
+                    if stem != flt {
+                        continue;
+                    }
+                }
+                files.push((stem.to_string(), p));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    if files.is_empty() {
+        let msg = match filter_opt {
+            Some(ref m) => format!("no std module matching `{}` in `{}`", m, std_dir.display()),
+            None => format!("no `.linc` modules found in `{}`", std_dir.display()),
+        };
+        if json_mode {
+            println!("{{\"ok\":false,\"error\":{}}}", json_str(&msg));
+        } else {
+            eprintln!("error: {}", msg);
+        }
+        return 1;
+    }
+
+    struct ModExport {
+        import_path: String,
+        module_name: String,
+        exports: Vec<String>,
+    }
+
+    let mut mods: Vec<ModExport> = Vec::new();
+    for (stem, path) in files {
+        let Ok(src) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(prog) = frontend::parse_program(&src) else {
+            continue;
+        };
+        let mut ex = Vec::new();
+        for s in &prog.structs {
+            if !s.is_pub {
+                continue;
+            }
+            let flds: Vec<String> = s
+                .fields
+                .iter()
+                .map(|f| format!("{}:{}", f.name, f.ty.as_str()))
+                .collect();
+            ex.push(format!("struct @{} {{ {} }}", s.name, flds.join(", ")));
+        }
+        for ft in &prog.fn_types {
+            if !ft.is_pub {
+                continue;
+            }
+            ex.push(format!(
+                "fn.type @{} = ({}) -> {} eff[{}]",
+                ft.name,
+                format_param_sig(&ft.params, false),
+                ft.ret_abi.as_str(),
+                ft.effect.as_str()
+            ));
+        }
+        for st in &prog.statics {
+            if st.is_pub {
+                ex.push(format!("static @{}:bytes[{}]", st.name, st.size));
+            }
+        }
+        for c in &prog.strings {
+            if c.is_pub {
+                ex.push(format!("const @{}:str", c.name));
+            }
+        }
+        for es in &prog.extern_statics {
+            if es.is_pub {
+                ex.push(format!("extern static @{}:{}", es.name, es.ty.as_str()));
+            }
+        }
+        for ef in &prog.externs {
+            if ef.is_pub {
+                ex.push(format!(
+                    "extern fn @{}({}) -> {}",
+                    ef.name,
+                    format_param_sig(&ef.params, ef.is_variadic),
+                    ef.ret_abi.as_str()
+                ));
+            }
+        }
+        for f in &prog.functions {
+            if f.is_pub {
+                ex.push(format!(
+                    "fn @{}({}) -> {} eff[{}]",
+                    f.name,
+                    format_param_sig(&f.params, false),
+                    f.ret_abi.as_str(),
+                    f.effect.as_str()
+                ));
+            }
+        }
+        mods.push(ModExport {
+            import_path: format!("std/{}.linc", stem),
+            module_name: prog.module_name,
+            exports: ex,
+        });
+    }
+
+    if json_mode {
+        let mut out = String::new();
+        out.push_str("{\n");
+        out.push_str("  \"ok\": true,\n");
+        out.push_str(&format!(
+            "  \"std_dir\": {},\n",
+            json_str(&std_dir.display().to_string())
+        ));
+        out.push_str(&format!("  \"module_count\": {},\n", mods.len()));
+        out.push_str("  \"modules\": [\n");
+        for (mi, m) in mods.iter().enumerate() {
+            out.push_str("    {\n");
+            out.push_str(&format!("      \"import\": {},\n", json_str(&m.import_path)));
+            out.push_str(&format!("      \"module\": {},\n", json_str(&m.module_name)));
+            out.push_str("      \"exports\": [");
+            if !m.exports.is_empty() {
+                out.push('\n');
+                for (ei, e) in m.exports.iter().enumerate() {
+                    out.push_str("        ");
+                    out.push_str(&json_str(e));
+                    if ei + 1 < m.exports.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str("      ");
+            }
+            out.push_str("]\n");
+            out.push_str("    }");
+            if mi + 1 < mods.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str("  ]\n}");
+        println!("{}", out);
+    } else {
+        for m in &mods {
+            println!("=== {} (module {}) ===", m.import_path, m.module_name);
+            for e in &m.exports {
+                println!("  {}", e);
+            }
+        }
+    }
+    0
 }

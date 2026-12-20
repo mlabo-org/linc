@@ -26,6 +26,21 @@ pub struct BundleSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignSpec {
+    pub identity: String,
+    pub identifier: Option<String>,
+}
+
+impl Default for SignSpec {
+    fn default() -> Self {
+        Self {
+            identity: "-".to_string(),
+            identifier: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSpec {
     pub root_dir: PathBuf,
     pub name: String,
@@ -38,6 +53,7 @@ pub struct ProjectSpec {
     pub dev_profile: BuildProfile,
     pub release_profile: BuildProfile,
     pub bundle: Option<BundleSpec>,
+    pub sign: SignSpec,
 }
 
 /// Resolves a CLI target path — either a standalone `.linc` file, an explicit `linc.toml`,
@@ -95,6 +111,7 @@ pub fn resolve_project_input(target: &Path) -> Result<ProjectSpec, String> {
             debug_checks: false,
         },
         bundle: None,
+        sign: SignSpec::default(),
     })
 }
 
@@ -174,6 +191,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
     let mut b_frameworks: Vec<PathBuf> = Vec::new();
     let mut b_high_resolution = true;
     let mut b_menu_bar_only = false;
+    let mut sign_spec = SignSpec::default();
 
     let mut i = 0usize;
     while i < lines.len() {
@@ -193,7 +211,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
             }
             let sec_name = stripped[1..stripped.len() - 1].trim().to_string();
             match sec_name.as_str() {
-                "package" | "paths" | "profile.dev" | "profile.release" | "bundle" => {}
+                "package" | "paths" | "profile.dev" | "profile.release" | "bundle" | "sign" => {}
                 _ => {
                     return Err(format!(
                         "linc.toml:{}: unknown manifest section `[{}]`",
@@ -399,6 +417,34 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
                     ));
                 }
             },
+            "sign" => match key {
+                "identity" => {
+                    let s = expect_nonempty_str(val, "identity", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `identity` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    sign_spec.identity = s;
+                }
+                "identifier" => {
+                    let s = expect_nonempty_str(val, "identifier", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `identifier` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    sign_spec.identifier = Some(s);
+                }
+                _ => {
+                    return Err(format!(
+                        "linc.toml:{}: unknown key `{}` in `[sign]`",
+                        line_no, key
+                    ));
+                }
+            },
             _ => unreachable!(),
         }
 
@@ -451,6 +497,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
         dev_profile,
         release_profile,
         bundle,
+        sign: sign_spec,
     })
 }
 

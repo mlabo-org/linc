@@ -404,21 +404,52 @@ pub(super) fn rotate_one_loop(f: &mut Function, debug_checks: bool) -> bool {
             continue;
         }
 
-        // Check if any H.param is used outside (H union loop_body_set).
-        // If so, we can only safely lift those params into exit_idx's block params when exit_idx
-        // is entered ONLY from H (currently) — because after rotation, exit_idx will be entered
-        // from H and latches.
+        // Compute blocks reachable from exit_idx without crossing H, so we can distinguish:
+        //   (A) body-only early-exit blocks (`fwd_set && !exit_reach`) -> dominated by `body_idx`
+        //   (B) exit-only blocks (`exit_reach && !fwd_set`)            -> dominated by `exit_idx` (if sole pred is H)
+        //   (C) blocks reachable from BOTH body and exit               -> neither dominates after rotation (abort)
+        let mut exit_reach: HashSet<usize> = HashSet::new();
+        {
+            let mut q = VecDeque::new();
+            exit_reach.insert(exit_idx);
+            q.push_back(exit_idx);
+            while let Some(u) = q.pop_front() {
+                if let Some(ref term) = f.blocks[u].term {
+                    let mut push_s = |lbl: &str| {
+                        if let Some(&v) = label_to_idx.get(lbl) {
+                            if v != hidx && exit_reach.insert(v) {
+                                q.push_back(v);
+                            }
+                        }
+                    };
+                    match &term.kind {
+                        TerminatorKind::Br(tgt) => push_s(&tgt.label),
+                        TerminatorKind::Cbr { then_target, else_target, .. } => {
+                            push_s(&then_target.label);
+                            push_s(&else_target.label);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        // Check if any H.param is used outside (H union loop_body_set) and classify each user block.
         let h_param_names: HashSet<&str> = hb.params.iter().map(|p| p.name.as_str()).collect();
-        let mut outside_used_params: Vec<usize> = Vec::new();
+        let mut exit_used_params: Vec<usize> = Vec::new();
+        let mut body_only_early_exit_blocks: Vec<usize> = Vec::new();
+        let mut exit_only_user_blocks: Vec<usize> = Vec::new();
+        let mut unsafe_param_escape = false;
         for (bidx, b) in f.blocks.iter().enumerate() {
             if bidx == hidx || loop_body_set.contains(&bidx) {
                 continue;
             }
+            let mut used_here: Vec<usize> = Vec::new();
             let mut check_v = |v: &str| {
                 if h_param_names.contains(v) {
                     if let Some(pi) = hb.params.iter().position(|p| p.name == v) {
-                        if !outside_used_params.contains(&pi) {
-                            outside_used_params.push(pi);
+                        if !used_here.contains(&pi) {
+                            used_here.push(pi);
                         }
                     }
                 }
@@ -429,8 +460,32 @@ pub(super) fn rotate_one_loop(f: &mut Function, debug_checks: bool) -> bool {
             if let Some(ref term) = b.term {
                 visit_term_uses(&term.kind, &mut check_v);
             }
+            if used_here.is_empty() {
+                continue;
+            }
+            let in_fwd = fwd_set.contains(&bidx);
+            let in_exit = exit_reach.contains(&bidx);
+            if in_fwd && !in_exit {
+                // Early exit dominated solely by body_idx: rename to body_idx's rotated params.
+                body_only_early_exit_blocks.push(bidx);
+            } else if in_exit && !in_fwd {
+                // Normal exit subtree dominated by exit_idx: lift into exit_idx's block params.
+                exit_only_user_blocks.push(bidx);
+                for pi in used_here {
+                    if !exit_used_params.contains(&pi) {
+                        exit_used_params.push(pi);
+                    }
+                }
+            } else {
+                // Reachable from both body and exit (or unreachable weird CFG): cannot preserve dominance.
+                unsafe_param_escape = true;
+                break;
+            }
         }
-        if !outside_used_params.is_empty() {
+        if unsafe_param_escape {
+            continue;
+        }
+        if !exit_used_params.is_empty() {
             // Only lift into exit_idx if exit_idx's SOLE predecessor right now is H!
             if in_edges[exit_idx].len() != 1 || in_edges[exit_idx][0] != hidx {
                 continue;
@@ -447,13 +502,13 @@ pub(super) fn rotate_one_loop(f: &mut Function, debug_checks: bool) -> bool {
         let mut existing_vars = collect_all_var_names(f);
         let mut vcnt = 0usize;
 
-        // 1. If any H.params were used outside the loop (in exit_idx subtree), add them as explicit
+        // 1. If any H.params were used in exit_idx-only subtree, add them as explicit
         //    block params on exit_idx so both guard-exit (from H) and latch-exit (from latches) pass
         //    the right SSA value!
         let mut exit_extra_param_indices: Vec<usize> = Vec::new();
-        if !outside_used_params.is_empty() {
+        if !exit_used_params.is_empty() {
             let mut exit_rename: HashMap<String, String> = HashMap::new();
-            for &pi in &outside_used_params {
+            for &pi in &exit_used_params {
                 let ep_name = next_unique_var(&mut existing_vars, &mut vcnt, "__rotex");
                 exit_rename.insert(h_params[pi].name.clone(), ep_name.clone());
                 f.blocks[exit_idx].params.push(Param {
@@ -463,15 +518,13 @@ pub(super) fn rotate_one_loop(f: &mut Function, debug_checks: bool) -> bool {
                 });
                 exit_extra_param_indices.push(pi);
             }
-            for (bidx, b) in f.blocks.iter_mut().enumerate() {
-                if bidx == hidx || loop_body_set.contains(&bidx) {
-                    continue;
-                }
-                rename_vars_in_block(b, &exit_rename);
+            for &bidx in &exit_only_user_blocks {
+                rename_vars_in_block(&mut f.blocks[bidx], &exit_rename);
             }
         }
 
-        // 2. Give body_idx fresh block params mirroring H.params, and rename H.param uses inside loop_body_set.
+        // 2. Give body_idx fresh block params mirroring H.params, and rename H.param uses inside
+        //    loop_body_set AND body-only early-exit blocks (both are strictly dominated by body_idx).
         let mut body_param_rename: HashMap<String, String> = HashMap::new();
         let mut new_body_params = Vec::with_capacity(h_params.len());
         for p in &h_params {
@@ -485,6 +538,9 @@ pub(super) fn rotate_one_loop(f: &mut Function, debug_checks: bool) -> bool {
         }
         f.blocks[body_idx].params = new_body_params;
         for &u in &loop_body_set {
+            rename_vars_in_block(&mut f.blocks[u], &body_param_rename);
+        }
+        for &u in &body_only_early_exit_blocks {
             rename_vars_in_block(&mut f.blocks[u], &body_param_rename);
         }
 

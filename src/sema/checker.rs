@@ -416,46 +416,8 @@ fn check_function(
         check_contract(c, true, f.ret_ty, &param_types, diags);
     }
 
-    // Check SSA uniqueness across the entire function and build global var->(type, def_block_idx, def_order)
-    let mut fn_vars: HashMap<String, (Type, Option<usize>)> = HashMap::new();
-    for p in &f.params {
-        if fn_vars.insert(p.name.clone(), (p.ty, None)).is_some() {
-            diags.push(Diagnostic::new(
-                "E_SSA_REDEF",
-                f.line,
-                format!("duplicate parameter `%{}` in `@{}`", p.name, f.name),
-                "Each parameter and SSA value must have a unique name.",
-            ));
-        }
-    }
-
-    for (bidx, b) in f.blocks.iter().enumerate() {
-        for p in &b.params {
-            if fn_vars.insert(p.name.clone(), (p.ty, Some(bidx))).is_some() {
-                diags.push(Diagnostic::new(
-                    "E_SSA_REDEF",
-                    b.line,
-                    format!("SSA variable `%{}` redefined in block `@{}`", p.name, b.label),
-                    "Use a fresh `%name` for every SSA definition.",
-                ));
-            }
-        }
-
-        for inst in &b.insts {
-            if let Some((dst, ty)) = inst_def(&inst.kind) {
-                if fn_vars.insert(dst.to_string(), (ty, Some(bidx))).is_some() {
-                    diags.push(Diagnostic::new(
-                        "E_SSA_REDEF",
-                        inst.line,
-                        format!("SSA variable `%{}` is already defined in `@{}`", dst, f.name),
-                        "Every SSA variable can only be assigned once; pick a fresh name like `%v_next`.",
-                    ));
-                }
-            }
-        }
-    }
-
-    // Compute dominators so cross-block SSA uses are strictly verified!
+    // Compute dominators first so SSA redefinition diagnostics can tell when a block parameter
+    // shadows an already-dominating value and avoid cascading dominance errors.
     let n = f.blocks.len();
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (bidx, b) in f.blocks.iter().enumerate() {
@@ -480,6 +442,68 @@ fn check_function(
     }
     let dom = compute_dominators(n, &preds);
 
+    // Check SSA uniqueness across the entire function and preserve the FIRST definition site
+    // on redefinition so downstream uses do not emit cascading dominance violations.
+    let mut fn_vars: HashMap<String, (Type, Option<usize>)> = HashMap::new();
+    let mut redef_vars: HashSet<String> = HashSet::new();
+    for p in &f.params {
+        if fn_vars.contains_key(&p.name) {
+            redef_vars.insert(p.name.clone());
+            diags.push(Diagnostic::new(
+                "E_SSA_REDEF",
+                f.line,
+                format!("duplicate parameter `%{}` in `@{}`", p.name, f.name),
+                "Each parameter and SSA value must have a unique name.",
+            ));
+        } else {
+            fn_vars.insert(p.name.clone(), (p.ty, None));
+        }
+    }
+
+    for (bidx, b) in f.blocks.iter().enumerate() {
+        for p in &b.params {
+            if let Some(&(_, prev_blk)) = fn_vars.get(&p.name) {
+                redef_vars.insert(p.name.clone());
+                let dominated_by_prev = match prev_blk {
+                    None => true,
+                    Some(db) => db != bidx && dom[bidx].contains(&db),
+                };
+                let hint = if dominated_by_prev {
+                    format!(
+                        "SSA variable `%{}` is already in scope from a dominating block; remove it from `block @{}(...)` and use it directly, or pick a fresh `%name`.",
+                        p.name, b.label
+                    )
+                } else {
+                    "Use a fresh `%name` for every SSA definition.".to_string()
+                };
+                diags.push(Diagnostic::new(
+                    "E_SSA_REDEF",
+                    b.line,
+                    format!("SSA variable `%{}` redefined in block `@{}`", p.name, b.label),
+                    hint,
+                ));
+            } else {
+                fn_vars.insert(p.name.clone(), (p.ty, Some(bidx)));
+            }
+        }
+
+        for inst in &b.insts {
+            if let Some((dst, ty)) = inst_def(&inst.kind) {
+                if fn_vars.contains_key(dst) {
+                    redef_vars.insert(dst.to_string());
+                    diags.push(Diagnostic::new(
+                        "E_SSA_REDEF",
+                        inst.line,
+                        format!("SSA variable `%{}` is already defined in `@{}`", dst, f.name),
+                        "Every SSA variable can only be assigned once; pick a fresh name like `%v_next`.",
+                    ));
+                } else {
+                    fn_vars.insert(dst.to_string(), (ty, Some(bidx)));
+                }
+            }
+        }
+    }
+
     // Per-block instruction & terminator validation
     for (bidx, b) in f.blocks.iter().enumerate() {
         let mut defined_in_this_block: HashSet<&str> = HashSet::new();
@@ -498,13 +522,13 @@ fn check_function(
                     ));
                 }
                 Some(&(actual_ty, def_blk)) => {
-                    // Check dominance
+                    // Check dominance (suppress cascade errors for vars already flagged with E_SSA_REDEF)
                     let dominates = match def_blk {
                         None => true, // function param
                         Some(db) if db == bidx => defined_local.contains(var),
                         Some(db) => dom[bidx].contains(&db),
                     };
-                    if !dominates {
+                    if !dominates && !redef_vars.contains(var) {
                         diags.push(Diagnostic::new(
                             "E_DOMINANCE_VIOLATION",
                             line,
@@ -544,7 +568,7 @@ fn check_function(
                         Some(db) if db == bidx => defined_local.contains(var),
                         Some(db) => dom[bidx].contains(&db),
                     };
-                    if !dominates {
+                    if !dominates && !redef_vars.contains(var) {
                         diags.push(Diagnostic::new(
                             "E_DOMINANCE_VIOLATION",
                             line,

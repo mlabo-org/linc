@@ -62,6 +62,21 @@ pub fn write_macho_arm64_with_minos(
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SignOptions<'a> {
+    pub identity: &'a str,
+    pub identifier: Option<&'a str>,
+}
+
+impl Default for SignOptions<'static> {
+    fn default() -> Self {
+        Self {
+            identity: "-",
+            identifier: None,
+        }
+    }
+}
+
 /// Emits a zero-dependency macOS ARM64 64-bit Mach-O executable (`MH_EXECUTE`)
 /// with configurable minimum macOS version (`min_macos`) and deduplicated `LC_RPATH` entries.
 pub fn write_macho_arm64_with_options(
@@ -73,6 +88,31 @@ pub fn write_macho_arm64_with_options(
     min_macos: (u16, u16),
     rpaths: &[String],
 ) -> Result<usize, String> {
+    write_macho_arm64_signed(
+        out_path,
+        code_and_rodata,
+        imports,
+        symbols,
+        bss_size,
+        min_macos,
+        rpaths,
+        SignOptions::default(),
+    )
+}
+
+/// Emits a zero-dependency macOS ARM64 64-bit Mach-O executable (`MH_EXECUTE`) with custom
+/// `codesign` identity and optional signing identifier (`--identifier`).
+#[allow(clippy::too_many_arguments)]
+pub fn write_macho_arm64_signed(
+    out_path: &Path,
+    code_and_rodata: &[u8],
+    imports: &[MachoImport],
+    symbols: &[(String, usize)],
+    bss_size: usize,
+    min_macos: (u16, u16),
+    rpaths: &[String],
+    sign: SignOptions<'_>,
+) -> Result<usize, String> {
     write_macho_arm64_inner(
         out_path,
         code_and_rodata,
@@ -82,6 +122,7 @@ pub fn write_macho_arm64_with_options(
         min_macos,
         rpaths,
         &MachoKind::Execute,
+        sign,
     )
 }
 
@@ -89,6 +130,7 @@ pub fn write_macho_arm64_with_options(
 /// with `LC_ID_DYLIB`, deterministic `LC_DYLD_EXPORTS_TRIE`, optional chained fixups/BSS,
 /// `LC_SYMTAB` + `LC_DYSYMTAB`, `LC_RPATH`, and ad-hoc `/usr/bin/codesign -s - --force`.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn write_macho_dylib_arm64(
     out_path: &Path,
     code_and_rodata: &[u8],
@@ -98,6 +140,33 @@ pub fn write_macho_dylib_arm64(
     min_macos: (u16, u16),
     rpaths: &[String],
     install_name: &str,
+) -> Result<usize, String> {
+    write_macho_dylib_arm64_signed(
+        out_path,
+        code_and_rodata,
+        imports,
+        symbols,
+        bss_size,
+        min_macos,
+        rpaths,
+        install_name,
+        SignOptions::default(),
+    )
+}
+
+/// Emits a zero-dependency macOS ARM64 64-bit Mach-O shared library (`MH_DYLIB`) with custom
+/// `codesign` identity and optional signing identifier.
+#[allow(clippy::too_many_arguments)]
+pub fn write_macho_dylib_arm64_signed(
+    out_path: &Path,
+    code_and_rodata: &[u8],
+    imports: &[MachoImport],
+    symbols: &[(String, usize)],
+    bss_size: usize,
+    min_macos: (u16, u16),
+    rpaths: &[String],
+    install_name: &str,
+    sign: SignOptions<'_>,
 ) -> Result<usize, String> {
     write_macho_arm64_inner(
         out_path,
@@ -110,6 +179,7 @@ pub fn write_macho_dylib_arm64(
         &MachoKind::Dylib {
             install_name: install_name.to_string(),
         },
+        sign,
     )
 }
 
@@ -123,6 +193,7 @@ fn write_macho_arm64_inner(
     min_macos: (u16, u16),
     rpaths: &[String],
     kind: &MachoKind,
+    sign: SignOptions<'_>,
 ) -> Result<usize, String> {
     let layout =
         compute_macho_layout_for_kind(code_and_rodata.len(), imports, bss_size, rpaths, kind);
@@ -365,9 +436,14 @@ fn write_macho_arm64_inner(
     fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("chmod failed: {}", e))?;
 
-    // Ad-hoc sign so Apple Silicon macOS kernel allows immediate execution
-    let status = Command::new("/usr/bin/codesign")
-        .args(["-s", "-", "--force"])
+    // Sign emitted Mach-O so Apple Silicon macOS kernel allows immediate execution
+    // (defaults to ad-hoc `-`, or custom identity/identifier from `linc.toml` [sign] / CLI).
+    let mut cs_cmd = Command::new("/usr/bin/codesign");
+    cs_cmd.args(["-s", sign.identity, "--force"]);
+    if let Some(ident) = sign.identifier {
+        cs_cmd.args(["--identifier", ident]);
+    }
+    let status = cs_cmd
         .arg(&tmp_path)
         .output()
         .map_err(|e| format!("failed to invoke codesign: {}", e))?;

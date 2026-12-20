@@ -901,3 +901,156 @@ end
     assert_eq!(nc, 0);
     assert_eq!(no, vm_o);
 }
+
+#[test]
+fn test_loop_rotate_early_exit_param_dominance() {
+    // Regression test for BUG-001: when a loop function with an early-exit block using the
+    // loop induction parameter `%i` is inlined and loop-rotated, `%i` in the body-only early-exit
+    // block must be renamed to `body_idx`'s rotated parameter (not `exit_idx`'s `__rotex`), so
+    // SSA dominance and native execution stay exact.
+    let src = r#"module bug001_loop_early_exit
+static @buf:bytes[32]
+
+fn @find_tag(%b:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %two:i64 = const.i64 2
+    %three:i64 = const.i64 3
+    %twelve:i64 = const.i64 12
+    %limit:i64 = sub.i64 %len %twelve
+    %neg1:i64 = const.i64 -1
+    %b0_exp:i64 = const.i64 0
+    %b1_exp:i64 = const.i64 2
+    %b2_exp:i64 = const.i64 192
+    %b3_exp:i64 = const.i64 57
+    br @loop(%z)
+  block @loop(%i:i64)
+    %done:bool = gt.i64 %i %limit
+    cbr %done @not_found @check
+  block @check
+    %v0:i64 = mem.load.u8 %b %i
+    %m0:bool = eq.i64 %v0 %b0_exp
+    %i1:i64 = add.i64 %i %one
+    cbr %m0 @c1 @next
+  block @c1
+    %v1:i64 = mem.load.u8 %b %i1
+    %m1:bool = eq.i64 %v1 %b1_exp
+    cbr %m1 @c2 @next
+  block @c2
+    %i2:i64 = add.i64 %i %two
+    %v2:i64 = mem.load.u8 %b %i2
+    %m2:bool = eq.i64 %v2 %b2_exp
+    cbr %m2 @c3 @next
+  block @c3
+    %i3:i64 = add.i64 %i %three
+    %v3:i64 = mem.load.u8 %b %i3
+    %m3:bool = eq.i64 %v3 %b3_exp
+    cbr %m3 @found @next
+  block @found
+    %four:i64 = const.i64 4
+    %val_off:i64 = add.i64 %i %four
+    ret.i64 %val_off
+  block @next
+    br @loop(%i1)
+  block @not_found
+    ret.i64 %neg1
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %b:i64 = static.ptr @buf
+    %o8:i64 = const.i64 8
+    %o9:i64 = const.i64 9
+    %o10:i64 = const.i64 10
+    %o11:i64 = const.i64 11
+    %v0:i64 = const.i64 0
+    %v1:i64 = const.i64 2
+    %v2:i64 = const.i64 192
+    %v3:i64 = const.i64 57
+    mem.store.u8 %b %o8 %v0
+    mem.store.u8 %b %o9 %v1
+    mem.store.u8 %b %o10 %v2
+    mem.store.u8 %b %o11 %v3
+    %len:i64 = const.i64 32
+    %off:i64 = call @find_tag(%b, %len)
+    io.write_i64 %off
+    io.write_nl
+    %z:i64 = const.i64 0
+    ret.i64 %z
+end
+"#;
+    let prog = crate::frontend::parse_program(src).expect("parse bug001");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let (vm_c, vm_o) = vm::run_main(&prog).expect("vm noopt");
+    assert_eq!(vm_c, 0);
+    assert_eq!(vm_o, "12\n");
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(
+        opt_rep.diagnostics.is_empty(),
+        "optimized IR must preserve SSA dominance: {:?}",
+        opt_rep.diagnostics
+    );
+    let (ovm_c, ovm_o) = vm::run_main(&opt_prog).expect("vm opt");
+    assert_eq!(ovm_c, 0);
+    assert_eq!(ovm_o, "12\n");
+
+    let img = arm64::compile_program(&opt_prog).expect("compile bug001 opt");
+    let mut bin = env::temp_dir();
+    bin.push(format!("linc_test_bug001_{}", process::id()));
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+        .expect("macho bug001");
+    let (nc, no) = run_native_binary(&bin).expect("run bug001 native");
+    let _ = fs::remove_file(&bin);
+    assert_eq!(nc, 0);
+    assert_eq!(no, "12\n");
+}
+
+#[test]
+fn test_redef_dominating_block_param_no_dominance_cascade() {
+    // Regression test for DIAG-001: redeclaring an already-dominating SSA variable as a child
+    // block parameter must emit E_SSA_REDEF with a clear "already in scope" fix_hint and must NOT
+    // emit cascading E_DOMINANCE_VIOLATION diagnostics on subsequent uses.
+    let src = r#"module redef_cascade_test
+fn @f(%x:i64) -> i64 eff[pure]
+  block @entry
+    %one:i64 = const.i64 1
+    %y:i64 = add.i64 %x %one
+    br @child(%y)
+  block @child(%y:i64)
+    %z:i64 = add.i64 %y %one
+    br @grand(%y)
+  block @grand(%y:i64)
+    %w:i64 = add.i64 %y %z
+    ret.i64 %w
+end
+"#;
+    let prog = crate::frontend::parse_program(src).expect("parse redef_cascade_test");
+    let rep = check_program_full(&prog);
+    let redef_diags: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_SSA_REDEF")
+        .collect();
+    let dom_diags: Vec<_> = rep
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E_DOMINANCE_VIOLATION")
+        .collect();
+    assert_eq!(redef_diags.len(), 2, "expected 2 E_SSA_REDEF, got {:?}", rep.diagnostics);
+    assert!(
+        dom_diags.is_empty(),
+        "expected 0 cascading E_DOMINANCE_VIOLATION, got {:?}",
+        dom_diags
+    );
+    assert!(
+        redef_diags
+            .iter()
+            .all(|d| d.fix_hint.contains("already in scope from a dominating block")),
+        "expected dominating-scope fix_hint, got {:?}",
+        redef_diags
+    );
+}

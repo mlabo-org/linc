@@ -53,23 +53,34 @@ pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_f64_1(%recv:i64, %sel:i64, %a
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool_arg1(%recv:i64, %sel:i64, %b:bool) -> i64 as "_objc_msgSend"
 pub extern "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation" fn @NSStringFromSelector(%sel:i64) -> i64
 
+fn @foundation_get_class(%name:i64) -> i64 eff[io]
+  block @entry
+    %cls:i64 = call @objc_getClass(%name)
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %cls %z
+    cbr %is_null @link_foundation @done(%cls)
+  block @link_foundation
+    %dummy:i64 = call @NSStringFromSelector(%z)
+    %cls2:i64 = call @objc_getClass(%name)
+    br @done(%cls2)
+  block @done(%res:i64)
+    ret.i64 %res
+end
+
 pub fn @objc_nsstring(%cstr:i64) -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsstring
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %z:i64 = const.i64 0
     %is_null:bool = eq.i64 %cls %z
-    cbr %is_null @link_foundation @make_str
-  block @link_foundation
-    %sn0:i64 = str.ptr @std_objc_sel_utf8
-    %sel0:i64 = call @sel_registerName(%sn0)
-    %dummy:i64 = call @NSStringFromSelector(%sel0)
-    ret.i64 %dummy
+    cbr %is_null @ret_nil @make_str
   block @make_str
     %sn:i64 = str.ptr @std_objc_sel_str_utf8
     %sel:i64 = call @sel_registerName(%sn)
     %obj:i64 = call @objc_msg1(%cls, %sel, %cstr)
     ret.i64 %obj
+  block @ret_nil
+    ret.i64 %z
 end
 
 pub fn @objc_nsstring_utf8(%ns:i64) -> i64 eff[io]
@@ -190,7 +201,7 @@ end
 pub fn @objc_mdict_new() -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsmdict
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %sd:i64 = str.ptr @std_objc_sel_dict
     %d:i64 = call @objc_call0(%cls, %sd)
     ret.i64 %d
@@ -227,7 +238,7 @@ end
 pub fn @objc_marr_new() -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsmarr
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %sa:i64 = str.ptr @std_objc_sel_array
     %arr:i64 = call @objc_call0(%cls, %sa)
     ret.i64 %arr
@@ -269,7 +280,7 @@ end
 pub fn @objc_num_i64(%v:i64) -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsnumber
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %sn:i64 = str.ptr @std_objc_sel_num_i64
     %n:i64 = call @objc_call1(%cls, %sn, %v)
     ret.i64 %n
@@ -278,7 +289,7 @@ end
 pub fn @objc_num_f64(%v:f64) -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsnumber
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %sn:i64 = str.ptr @std_objc_sel_num_f64
     %sel:i64 = call @sel_registerName(%sn)
     %n:i64 = call @objc_msg_f64_1(%cls, %sel, %v)
@@ -288,7 +299,7 @@ end
 pub fn @objc_num_bool(%v:bool) -> i64 eff[io]
   block @entry
     %cn:i64 = str.ptr @std_objc_cls_nsnumber
-    %cls:i64 = call @objc_getClass(%cn)
+    %cls:i64 = call @foundation_get_class(%cn)
     %sn:i64 = str.ptr @std_objc_sel_num_bool
     %sel:i64 = call @sel_registerName(%sn)
     %n:i64 = call @objc_msg_bool_arg1(%cls, %sel, %v)

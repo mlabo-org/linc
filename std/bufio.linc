@@ -1,0 +1,592 @@
+module std_bufio
+
+import "std/sys.linc" as sys
+
+# Growable byte buffer (`@DynBuf`) and 16 KiB buffered POSIX fd reader (`@BufReader`).
+# Tier 1 standard library module: links `/usr/lib/libSystem.B.dylib` only.
+
+pub struct @DynBuf
+  ptr:i64
+  len:i64
+  cap:i64
+end
+
+pub struct @BufReader
+  fd:i32
+  pad:i32
+  buf:i64
+  pos:i64
+  len:i64
+  cap:i64
+end
+
+const @s_i64_min:str = "-9223372036854775808"
+
+extern "/usr/lib/libSystem.B.dylib" fn @c_realloc(%ptr:i64, %size:i64) -> i64 as "_realloc"
+extern "/usr/lib/libSystem.B.dylib" fn @c_memchr(%s:i64, %c:i32, %n:i64) -> i64 as "_memchr"
+extern "/usr/lib/libSystem.B.dylib" fn @c_read(%fd:i32, %buf:i64, %count:i64) -> i64 as "_read"
+extern "/usr/lib/libSystem.B.dylib" fn @c_write(%fd:i32, %buf:i64, %count:i64) -> i64 as "_write"
+
+# ---------------------------------------------------------------------------
+# DynBuf
+# ---------------------------------------------------------------------------
+
+pub fn @dbuf_init(%b:i64, %init_cap:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %min_cap:i64 = const.i64 16
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %is_null:bool = eq.i64 %b %z
+    cbr %is_null @fail @alloc
+  block @alloc
+    %too_small:bool = lt.i64 %init_cap %min_cap
+    %cap:i64 = select.i64 %too_small %min_cap %init_cap
+    %p:i64 = call @sys::c_malloc(%cap)
+    %p_null:bool = eq.i64 %p %z
+    cbr %p_null @alloc_fail @ok
+  block @alloc_fail
+    field.store @DynBuf.ptr %b %z
+    field.store @DynBuf.len %b %z
+    field.store @DynBuf.cap %b %z
+    ret.bool %f
+  block @ok
+    mem.store.u8 %p %z %z
+    field.store @DynBuf.ptr %b %p
+    field.store @DynBuf.len %b %z
+    field.store @DynBuf.cap %b %cap
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @dbuf_free(%b:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %b %z
+    cbr %is_null @done @check_ptr
+  block @check_ptr
+    %p:i64 = field.load @DynBuf.ptr %b
+    %p_nz:bool = ne.i64 %p %z
+    cbr %p_nz @do_free @zero_fields
+  block @do_free
+    call.void @sys::c_free(%p)
+    br @zero_fields
+  block @zero_fields
+    field.store @DynBuf.ptr %b %z
+    field.store @DynBuf.len %b %z
+    field.store @DynBuf.cap %b %z
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @dbuf_clear(%b:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %b %z
+    cbr %is_null @done @clear_len
+  block @clear_len
+    field.store @DynBuf.len %b %z
+    %p:i64 = field.load @DynBuf.ptr %b
+    %cap:i64 = field.load @DynBuf.cap %b
+    %p_nz:bool = ne.i64 %p %z
+    %cap_pos:bool = gt.i64 %cap %z
+    %can_nul:bool = and.bool %p_nz %cap_pos
+    cbr %can_nul @store_nul @done
+  block @store_nul
+    mem.store.u8 %p %z %z
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @dbuf_reserve(%b:i64, %add:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %two:i64 = const.i64 2
+    %init_grow:i64 = const.i64 64
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %b_null:bool = eq.i64 %b %z
+    %add_neg:bool = lt.i64 %add %z
+    %bad:bool = or.bool %b_null %add_neg
+    cbr %bad @fail @calc
+  block @calc
+    %len:i64 = field.load @DynBuf.len %b
+    %cap:i64 = field.load @DynBuf.cap %b
+    %ptr:i64 = field.load @DynBuf.ptr %b
+    %len_add:i64 = add.i64 %len %add
+    %need:i64 = add.i64 %len_add %one
+    %ovf:bool = le.i64 %need %z
+    cbr %ovf @fail @check_fit
+  block @check_fit
+    %ptr_nz:bool = ne.i64 %ptr %z
+    %fits:bool = le.i64 %need %cap
+    %enough:bool = and.bool %ptr_nz %fits
+    cbr %enough @ok @grow_init
+  block @grow_init
+    %cap_small:bool = lt.i64 %cap %init_grow
+    %start_cap:i64 = select.i64 %cap_small %init_grow %cap
+    br @grow_loop(%start_cap)
+  block @grow_loop(%ncap:i64)
+    %big_enough:bool = ge.i64 %ncap %need
+    cbr %big_enough @do_alloc(%ncap) @grow_step
+  block @grow_step
+    %doubled:i64 = mul.i64 %ncap %two
+    %dbl_ovf:bool = le.i64 %doubled %ncap
+    cbr %dbl_ovf @do_alloc(%need) @grow_loop(%doubled)
+  block @do_alloc(%target_cap:i64)
+    %was_null:bool = eq.i64 %ptr %z
+    cbr %was_null @use_malloc @use_realloc
+  block @use_malloc
+    %mp:i64 = call @sys::c_malloc(%target_cap)
+    br @after_alloc(%mp)
+  block @use_realloc
+    %rp:i64 = call @c_realloc(%ptr, %target_cap)
+    br @after_alloc(%rp)
+  block @after_alloc(%np:i64)
+    %np_null:bool = eq.i64 %np %z
+    cbr %np_null @fail @commit
+  block @commit
+    field.store @DynBuf.ptr %b %np
+    field.store @DynBuf.cap %b %target_cap
+    br @ok
+  block @ok
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @dbuf_push_u8(%b:i64, %byte:i64) -> bool eff[io]
+  block @entry
+    %one:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %ok:bool = call @dbuf_reserve(%b, %one)
+    cbr %ok @write @fail
+  block @write
+    %ptr:i64 = field.load @DynBuf.ptr %b
+    %len:i64 = field.load @DynBuf.len %b
+    mem.store.u8 %ptr %len %byte
+    %nlen:i64 = add.i64 %len %one
+    field.store @DynBuf.len %b %nlen
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @dbuf_push_bytes(%b:i64, %src:i64, %n:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %is_zero:bool = eq.i64 %n %z
+    cbr %is_zero @ok @check_args
+  block @check_args
+    %neg:bool = lt.i64 %n %z
+    %src_null:bool = eq.i64 %src %z
+    %bad:bool = or.bool %neg %src_null
+    cbr %bad @fail @reserve
+  block @reserve
+    %ok_r:bool = call @dbuf_reserve(%b, %n)
+    cbr %ok_r @copy @fail
+  block @copy
+    %ptr:i64 = field.load @DynBuf.ptr %b
+    %len:i64 = field.load @DynBuf.len %b
+    %dst:i64 = add.i64 %ptr %len
+    %ign:i64 = call @sys::c_memcpy(%dst, %src, %n)
+    %nlen:i64 = add.i64 %len %n
+    field.store @DynBuf.len %b %nlen
+    br @ok
+  block @ok
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @dbuf_push_cstr(%b:i64, %cstr:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %is_null:bool = eq.i64 %cstr %z
+    cbr %is_null @ret_ok @push
+  block @push
+    %n:i64 = call @sys::c_strlen(%cstr)
+    %ok:bool = call @dbuf_push_bytes(%b, %cstr, %n)
+    ret.bool %ok
+  block @ret_ok
+    ret.bool %t
+end
+
+pub fn @dbuf_push_i64(%b:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %tmp:i64 = stack.alloc 32 8
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %ten:i64 = const.i64 10
+    %c45:i64 = const.i64 45
+    %c48:i64 = const.i64 48
+    %c32:i64 = const.i64 32
+    %imin:i64 = const.i64 -9223372036854775808
+    %is_zero:bool = eq.i64 %val %z
+    cbr %is_zero @emit_zero @chk_min
+  block @emit_zero
+    %ok0:bool = call @dbuf_push_u8(%b, %c48)
+    ret.bool %ok0
+  block @chk_min
+    %is_min:bool = eq.i64 %val %imin
+    cbr %is_min @emit_min @chk_neg
+  block @emit_min
+    %mp:i64 = str.ptr @s_i64_min
+    %ml:i64 = str.len @s_i64_min
+    %okm:bool = call @dbuf_push_bytes(%b, %mp, %ml)
+    ret.bool %okm
+  block @chk_neg
+    %is_neg:bool = lt.i64 %val %z
+    %nval:i64 = neg.i64 %val
+    %abs_v:i64 = select.i64 %is_neg %nval %val
+    br @loop(%abs_v, %c32)
+  block @loop(%cur:i64, %pos:i64)
+    %done:bool = eq.i64 %cur %z
+    cbr %done @maybe_sign(%pos) @step
+  block @step
+    %q:i64 = div.i64 %cur %ten
+    %r:i64 = rem.i64 %cur %ten
+    %ch:i64 = add.i64 %r %c48
+    %npos:i64 = sub.i64 %pos %one
+    mem.store.u8 %tmp %npos %ch
+    br @loop(%q, %npos)
+  block @maybe_sign(%spos:i64)
+    cbr %is_neg @put_sign @flush(%spos)
+  block @put_sign
+    %fpos:i64 = sub.i64 %spos %one
+    mem.store.u8 %tmp %fpos %c45
+    br @flush(%fpos)
+  block @flush(%start:i64)
+    %ptr:i64 = add.i64 %tmp %start
+    %len:i64 = sub.i64 %c32 %start
+    %okf:bool = call @dbuf_push_bytes(%b, %ptr, %len)
+    ret.bool %okf
+end
+
+pub fn @dbuf_terminate_nul(%b:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %ok:bool = call @dbuf_reserve(%b, %z)
+    cbr %ok @write @fail
+  block @write
+    %ptr:i64 = field.load @DynBuf.ptr %b
+    %len:i64 = field.load @DynBuf.len %b
+    mem.store.u8 %ptr %len %z
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+# ---------------------------------------------------------------------------
+# POSIX fd exact read/write helpers (EINTR-safe)
+# ---------------------------------------------------------------------------
+
+pub fn @fd_read_exact(%fd:i32, %buf:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %neg1:i64 = const.i64 -1
+    %eintr:i64 = const.i64 4
+    %is_zero:bool = eq.i64 %len %z
+    cbr %is_zero @ret_ok @chk_neg
+  block @chk_neg
+    %is_neg:bool = lt.i64 %len %z
+    %buf_null:bool = eq.i64 %buf %z
+    %bad:bool = or.bool %is_neg %buf_null
+    cbr %bad @ret_err @loop(%z)
+  block @loop(%off:i64)
+    %done:bool = ge.i64 %off %len
+    cbr %done @ret_ok @do_read
+  block @do_read
+    %dst:i64 = add.i64 %buf %off
+    %rem:i64 = sub.i64 %len %off
+    %n:i64 = call @c_read(%fd, %dst, %rem)
+    %is_err:bool = lt.i64 %n %z
+    cbr %is_err @chk_eintr @chk_eof
+  block @chk_eintr
+    %err:i64 = call @sys::sys_errno()
+    %retry:bool = eq.i64 %err %eintr
+    cbr %retry @loop(%off) @ret_err
+  block @chk_eof
+    %is_eof:bool = eq.i64 %n %z
+    cbr %is_eof @handle_eof @advance
+  block @handle_eof
+    %clean:bool = eq.i64 %off %z
+    cbr %clean @ret_eof @ret_err
+  block @advance
+    %noff:i64 = add.i64 %off %n
+    br @loop(%noff)
+  block @ret_ok
+    ret.i64 %one
+  block @ret_eof
+    ret.i64 %z
+  block @ret_err
+    ret.i64 %neg1
+end
+
+pub fn @fd_write_all(%fd:i32, %buf:i64, %len:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %eintr:i64 = const.i64 4
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %is_zero:bool = eq.i64 %len %z
+    cbr %is_zero @ret_ok @chk_neg
+  block @chk_neg
+    %is_neg:bool = lt.i64 %len %z
+    %buf_null:bool = eq.i64 %buf %z
+    %bad:bool = or.bool %is_neg %buf_null
+    cbr %bad @ret_err @loop(%z)
+  block @loop(%off:i64)
+    %done:bool = ge.i64 %off %len
+    cbr %done @ret_ok @do_write
+  block @do_write
+    %src:i64 = add.i64 %buf %off
+    %rem:i64 = sub.i64 %len %off
+    %n:i64 = call @c_write(%fd, %src, %rem)
+    %is_err:bool = lt.i64 %n %z
+    cbr %is_err @chk_eintr @chk_zero
+  block @chk_eintr
+    %err:i64 = call @sys::sys_errno()
+    %retry:bool = eq.i64 %err %eintr
+    cbr %retry @loop(%off) @ret_err
+  block @chk_zero
+    %wrote_zero:bool = eq.i64 %n %z
+    cbr %wrote_zero @ret_err @advance
+  block @advance
+    %noff:i64 = add.i64 %off %n
+    br @loop(%noff)
+  block @ret_ok
+    ret.bool %t
+  block @ret_err
+    ret.bool %f
+end
+
+# ---------------------------------------------------------------------------
+# BufReader (buffered POSIX fd reader with _memchr line scanning)
+# ---------------------------------------------------------------------------
+
+pub fn @breader_init(%br:i64, %fd:i32, %cap:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %neg1:i64 = const.i64 -1
+    %def_cap:i64 = const.i64 16384
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %is_null:bool = eq.i64 %br %z
+    cbr %is_null @fail @alloc
+  block @alloc
+    %use_def:bool = le.i64 %cap %z
+    %alloc_cap:i64 = select.i64 %use_def %def_cap %cap
+    %p:i64 = call @sys::c_malloc(%alloc_cap)
+    %p_null:bool = eq.i64 %p %z
+    cbr %p_null @alloc_fail @ok
+  block @alloc_fail
+    field.store @BufReader.fd %br %neg1
+    field.store @BufReader.pad %br %z
+    field.store @BufReader.buf %br %z
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    field.store @BufReader.cap %br %z
+    ret.bool %f
+  block @ok
+    field.store @BufReader.fd %br %fd
+    field.store @BufReader.pad %br %z
+    field.store @BufReader.buf %br %p
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    field.store @BufReader.cap %br %alloc_cap
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @breader_free(%br:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %neg1:i64 = const.i64 -1
+    %is_null:bool = eq.i64 %br %z
+    cbr %is_null @done @chk_buf
+  block @chk_buf
+    %p:i64 = field.load @BufReader.buf %br
+    %p_nz:bool = ne.i64 %p %z
+    cbr %p_nz @do_free @zero_fields
+  block @do_free
+    call.void @sys::c_free(%p)
+    br @zero_fields
+  block @zero_fields
+    field.store @BufReader.fd %br %neg1
+    field.store @BufReader.pad %br %z
+    field.store @BufReader.buf %br %z
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    field.store @BufReader.cap %br %z
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @breader_read_line(%br:i64, %dbuf:i64, %max_bytes:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %neg1:i64 = const.i64 -1
+    %eintr:i64 = const.i64 4
+    %nl:i64 = const.i64 10
+    %br_null:bool = eq.i64 %br %z
+    %db_null:bool = eq.i64 %dbuf %z
+    %bad0:bool = or.bool %br_null %db_null
+    cbr %bad0 @ret_err @load_meta
+  block @load_meta
+    %buf:i64 = field.load @BufReader.buf %br
+    %cap:i64 = field.load @BufReader.cap %br
+    %fd:i64 = field.load @BufReader.fd %br
+    %buf_null:bool = eq.i64 %buf %z
+    %cap_bad:bool = le.i64 %cap %z
+    %bad1:bool = or.bool %buf_null %cap_bad
+    cbr %bad1 @ret_err @start
+  block @start
+    call.void @dbuf_clear(%dbuf)
+    %has_limit:bool = gt.i64 %max_bytes %z
+    br @loop(%z)
+  block @loop(%total:i64)
+    %pos:i64 = field.load @BufReader.pos %br
+    %len:i64 = field.load @BufReader.len %br
+    %avail:i64 = sub.i64 %len %pos
+    %has_avail:bool = gt.i64 %avail %z
+    cbr %has_avail @scan_buf @refill
+  block @scan_buf
+    %cur_ptr:i64 = add.i64 %buf %pos
+    %hit:i64 = call @c_memchr(%cur_ptr, %nl, %avail)
+    %found:bool = ne.i64 %hit %z
+    cbr %found @found_nl @no_nl
+  block @found_nl
+    %diff:i64 = sub.i64 %hit %cur_ptr
+    %chunk_len:i64 = add.i64 %diff %one
+    %ntotal_f:i64 = add.i64 %total %chunk_len
+    %over_f:bool = gt.i64 %ntotal_f %max_bytes
+    %exceed_f:bool = and.bool %has_limit %over_f
+    cbr %exceed_f @ret_err @push_found
+  block @push_found
+    %ok_pf:bool = call @dbuf_push_bytes(%dbuf, %cur_ptr, %chunk_len)
+    cbr %ok_pf @advance_found @ret_err
+  block @advance_found
+    %npos_f:i64 = add.i64 %pos %chunk_len
+    %at_end_f:bool = ge.i64 %npos_f %len
+    cbr %at_end_f @reset_pos_f @set_pos_f
+  block @reset_pos_f
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    br @term_found
+  block @set_pos_f
+    field.store @BufReader.pos %br %npos_f
+    br @term_found
+  block @term_found
+    %ok_nf:bool = call @dbuf_terminate_nul(%dbuf)
+    cbr %ok_nf @ret_cnt(%ntotal_f) @ret_err
+  block @no_nl
+    %ntotal_c:i64 = add.i64 %total %avail
+    %over_c:bool = gt.i64 %ntotal_c %max_bytes
+    %exceed_c:bool = and.bool %has_limit %over_c
+    cbr %exceed_c @ret_err @push_chunk
+  block @push_chunk
+    %ok_pc:bool = call @dbuf_push_bytes(%dbuf, %cur_ptr, %avail)
+    cbr %ok_pc @drain_and_loop @ret_err
+  block @drain_and_loop
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    br @loop(%ntotal_c)
+  block @refill
+    %n:i64 = call @c_read(%fd, %buf, %cap)
+    %is_err:bool = lt.i64 %n %z
+    cbr %is_err @chk_eintr @chk_eof
+  block @chk_eintr
+    %err:i64 = call @sys::sys_errno()
+    %retry:bool = eq.i64 %err %eintr
+    cbr %retry @refill @ret_err
+  block @chk_eof
+    %is_eof:bool = eq.i64 %n %z
+    cbr %is_eof @on_eof @got_data
+  block @got_data
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %n
+    br @loop(%total)
+  block @on_eof
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    %ok_ne:bool = call @dbuf_terminate_nul(%dbuf)
+    cbr %ok_ne @ret_cnt(%total) @ret_err
+  block @ret_cnt(%out_n:i64)
+    ret.i64 %out_n
+  block @ret_err
+    ret.i64 %neg1
+end
+
+pub fn @breader_read_exact(%br:i64, %dst:i64, %n:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %neg1:i64 = const.i64 -1
+    %is_zero:bool = eq.i64 %n %z
+    cbr %is_zero @ret_ok @chk_args
+  block @chk_args
+    %br_null:bool = eq.i64 %br %z
+    %dst_null:bool = eq.i64 %dst %z
+    %neg:bool = lt.i64 %n %z
+    %b0:bool = or.bool %br_null %dst_null
+    %bad:bool = or.bool %b0 %neg
+    cbr %bad @ret_err @drain_buf
+  block @drain_buf
+    %fd:i64 = field.load @BufReader.fd %br
+    %buf:i64 = field.load @BufReader.buf %br
+    %pos:i64 = field.load @BufReader.pos %br
+    %len:i64 = field.load @BufReader.len %br
+    %avail:i64 = sub.i64 %len %pos
+    %has_avail:bool = gt.i64 %avail %z
+    cbr %has_avail @copy_buf @read_rest(%z)
+  block @copy_buf
+    %use_n:bool = lt.i64 %n %avail
+    %take:i64 = select.i64 %use_n %n %avail
+    %src:i64 = add.i64 %buf %pos
+    %ign:i64 = call @sys::c_memcpy(%dst, %src, %take)
+    %npos:i64 = add.i64 %pos %take
+    %emptied:bool = ge.i64 %npos %len
+    cbr %emptied @clear_pos @keep_pos
+  block @clear_pos
+    field.store @BufReader.pos %br %z
+    field.store @BufReader.len %br %z
+    br @chk_done(%take)
+  block @keep_pos
+    field.store @BufReader.pos %br %npos
+    br @chk_done(%take)
+  block @chk_done(%copied:i64)
+    %all_done:bool = ge.i64 %copied %n
+    cbr %all_done @ret_ok @read_rest(%copied)
+  block @read_rest(%off:i64)
+    %dst_rem:i64 = add.i64 %dst %off
+    %rem:i64 = sub.i64 %n %off
+    %rc:i64 = call @fd_read_exact(%fd, %dst_rem, %rem)
+    %is_ok:bool = eq.i64 %rc %one
+    cbr %is_ok @ret_ok @chk_rest_eof
+  block @chk_rest_eof
+    %is_eof:bool = eq.i64 %rc %z
+    %clean_eof:bool = eq.i64 %off %z
+    %ret_clean:bool = and.bool %is_eof %clean_eof
+    cbr %ret_clean @ret_eof @ret_err
+  block @ret_ok
+    ret.i64 %one
+  block @ret_eof
+    ret.i64 %z
+  block @ret_err
+    ret.i64 %neg1
+end

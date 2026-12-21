@@ -57,9 +57,9 @@ end
 
 - **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 3.9 万行）**:
   `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
-- **19 本の階層化標準ライブラリ（`std/*.linc`）**:
+- **21 本の階層化標準ライブラリ（`std/*.linc`）**:
   - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
-  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
   - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`

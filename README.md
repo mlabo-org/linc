@@ -57,9 +57,9 @@ Running `./bin/linc check examples/bad_contract.linc --json` immediately exits n
 
 - **Compiler (`src/`, ~39k LOC pure Rust, 0 external crates)**:
   `ir/` (flat SSA IR & JSON diagnostics), `frontend/` (parser, idempotent `canon`, aliased `import ... as ...`, `pub` visibility, bijective symbol mangling, opt-in `.linc-cache/`), `sema/` (SSA dominance/type/effect checker, C-ABI struct layout, Darwin ARM64 ABI planner), `opt/` (inlining, folding, DSE, store-to-load forwarding, LICM, loop rotation, if-conversion, NEON pair hoisting), `vm/` (deterministic reference interpreter + contract fuzzer), `arm64/` (linear-scan GPR + unified FP/NEON register allocator, ISel, LSE atomics, `__TEXT` `--debug-checks` backtrace walker), `macho/` (`MH_EXECUTE` & `MH_DYLIB` emitter), `project.rs` (`linc.toml`), and `bundle.rs` (`.app` packager + TN2206 inside-out `codesign -s -`).
-- **19 Tiered Standard Library Modules (`std/*.linc`)**:
+- **21 Tiered Standard Library Modules (`std/*.linc`)**:
   - **Tier 0 (Pure / VM-verifiable)**: `result`, `mem`, `str`
-  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys`, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
   - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
 - **Showcase Applications (`examples/apps/`)**:
   - `linc_v1_showcase` — Multi-module packaged macOS `.app` with AppKit `NSWindow`, `NSMenu`, and resizable Retina `CAMetalLayer`.

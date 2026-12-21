@@ -1253,3 +1253,294 @@ end
     // slen("hello")=5 + arr_count=2 + dict_count=3 = 10
     assert_eq!(stdout, "10\n");
 }
+
+#[test]
+fn test_std_bufio_and_json_dom_native() {
+    // Regression test for std/bufio.linc (BufReader + DynBuf) and std/json_dom.linc
+    // (RFC 8259 parser, surrogate pairs, RawJson, compact/pretty serializer, JArena reset).
+    let dir = env::temp_dir().join(format!("linc_test_std_bufio_jdom_{}", process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let main_path = dir.join("main.linc");
+    let src = r#"module test_std_bufio_jdom
+import "std/sys.linc" as sys
+import "std/bufio.linc" as bufio
+import "std/json_dom.linc" as jd
+
+const @s_pipe_data:str = "hdr1\nhdr2\nBODY_DATA_123"
+const @s_line1:str = "hdr1\n"
+const @s_line2:str = "hdr2\n"
+const @s_body:str = "BODY_DATA_123"
+
+const @s_doc:str = "{\"emoji\":\"\\uD83D\\uDE00\",\"ok\":true,\"n\":-42,\"s\":\"a\\/b\\nc\"}"
+const @s_k_emoji:str = "emoji"
+const @s_k_ok:str = "ok"
+const @s_k_n:str = "n"
+const @s_k_s:str = "s"
+const @s_k_raw:str = "raw"
+const @s_exp_emoji:str = "😀"
+const @s_exp_s:str = "a/b\nc"
+const @s_raw_json:str = "[1,2,3]"
+const @s_raw_compact:str = "{\"raw\":[1,2,3]}"
+const @s_pretty_in:str = "{\"a\":1,\"b\":[true,null,[]]}"
+const @s_pretty_exp:str = "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null,\n    []\n  ]\n}"
+
+const @s_bad1:str = "[1,]"
+const @s_bad2:str = "01"
+const @s_bad3:str = "\"\\uD800\""
+const @s_bad4:str = "\"\\uDC00\""
+const @s_bad5:str = "true x"
+const @s_bad6:str = "\"a\nb\""
+const @s_ok:str = "OK\n"
+
+fn @eq_bytes(%p1:i64, %l1:i64, %p2:i64, %l2:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %same:bool = eq.i64 %l1 %l2
+    cbr %same @cmp @ret_f
+  block @cmp
+    %rc:i64 = call @sys::c_memcmp(%p1, %p2, %l1)
+    %ok:bool = eq.i64 %rc %z
+    ret.bool %ok
+  block @ret_f
+    ret.bool %f
+end
+
+fn @is_rejected(%a:i64, %p:i64, %l:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    call.void @jd::jarena_reset(%a)
+    %v:i64 = call @jd::json_parse(%a, %p, %l)
+    %ok:bool = eq.i64 %v %z
+    ret.bool %ok
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %fds:i64 = stack.alloc 8 8
+    %br:i64 = stack.alloc.struct @bufio::BufReader
+    %line_db:i64 = stack.alloc.struct @bufio::DynBuf
+    %out_db:i64 = stack.alloc.struct @bufio::DynBuf
+    %body_buf:i64 = stack.alloc 32 8
+    %out_len:i64 = stack.alloc 8 8
+    %a:i64 = stack.alloc.struct @jd::JArena
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c7:i64 = const.i64 7
+    %c8:i64 = const.i64 8
+    %c13:i64 = const.i64 13
+    %c20:i64 = const.i64 20
+    %c64:i64 = const.i64 64
+    %c20000:i64 = const.i64 20000
+    %n42:i64 = const.i64 -42
+    %f:bool = const.bool false
+
+    # 1. BufReader pipe test (cap=7 crosses buffer boundaries between read_line and read_exact)
+    %pr:i64 = call @sys::c_pipe(%fds)
+    %p_ok:bool = eq.i64 %pr %z
+    cbr %p_ok @pipe_rw @fail1
+  block @pipe_rw
+    %rfd:i64 = mem.load.u32 %fds %z
+    %wfd:i64 = mem.load.u32 %fds %c4
+    %pdp:i64 = str.ptr @s_pipe_data
+    %pdl:i64 = str.len @s_pipe_data
+    %wok:bool = call @bufio::fd_write_all(%wfd, %pdp, %pdl)
+    %crw:i64 = call @sys::c_close(%wfd)
+    %ok_bi:bool = call @bufio::breader_init(%br, %rfd, %c7)
+    %ok_ld:bool = call @bufio::dbuf_init(%line_db, %z)
+    %ok_od:bool = call @bufio::dbuf_init(%out_db, %z)
+    %n1:i64 = call @bufio::breader_read_line(%br, %line_db, %c64)
+    %lp1:i64 = field.load @bufio::DynBuf.ptr %line_db
+    %ll1:i64 = field.load @bufio::DynBuf.len %line_db
+    %e1p:i64 = str.ptr @s_line1
+    %e1l:i64 = str.len @s_line1
+    %ok_l1:bool = call @eq_bytes(%lp1, %ll1, %e1p, %e1l)
+    %n2:i64 = call @bufio::breader_read_line(%br, %line_db, %c64)
+    %lp2:i64 = field.load @bufio::DynBuf.ptr %line_db
+    %ll2:i64 = field.load @bufio::DynBuf.len %line_db
+    %e2p:i64 = str.ptr @s_line2
+    %e2l:i64 = str.len @s_line2
+    %ok_l2:bool = call @eq_bytes(%lp2, %ll2, %e2p, %e2l)
+    %re_rc:i64 = call @bufio::breader_read_exact(%br, %body_buf, %c13)
+    %ok_re1:bool = eq.i64 %re_rc %c1
+    %ebp:i64 = str.ptr @s_body
+    %ebl:i64 = str.len @s_body
+    %ok_re2:bool = call @eq_bytes(%body_buf, %c13, %ebp, %ebl)
+    %eof_rc:i64 = call @bufio::breader_read_exact(%br, %body_buf, %c4)
+    %ok_eof:bool = eq.i64 %eof_rc %z
+    call.void @bufio::breader_free(%br)
+    %crr:i64 = call @sys::c_close(%rfd)
+    %b0:bool = and.bool %wok %ok_bi
+    %b1:bool = and.bool %ok_ld %ok_od
+    %b2:bool = and.bool %ok_l1 %ok_l2
+    %b3:bool = and.bool %ok_re1 %ok_re2
+    %b01:bool = and.bool %b0 %b1
+    %b23:bool = and.bool %b2 %b3
+    %b03:bool = and.bool %b01 %b23
+    %b_all:bool = and.bool %b03 %ok_eof
+    cbr %b_all @test_json @fail2
+
+    # 2. json_dom parse, surrogate pair, RawJson, compact/pretty, RFC 8259 reject, jarena_reset
+  block @test_json
+    %ok_ja:bool = call @jd::jarena_init(%a, %z)
+    cbr %ok_ja @parse_doc @fail3
+  block @parse_doc
+    %dp:i64 = str.ptr @s_doc
+    %dl:i64 = str.len @s_doc
+    %doc:i64 = call @jd::json_parse(%a, %dp, %dl)
+    %ke:i64 = str.ptr @s_k_emoji
+    %ko:i64 = str.ptr @s_k_ok
+    %kn:i64 = str.ptr @s_k_n
+    %ks:i64 = str.ptr @s_k_s
+    %ep:i64 = call @jd::jobj_get_str_len(%doc, %ke, %out_len)
+    %el:i64 = mem.load.i64 %out_len %z
+    %eep:i64 = str.ptr @s_exp_emoji
+    %eel:i64 = str.len @s_exp_emoji
+    %ok_em:bool = call @eq_bytes(%ep, %el, %eep, %eel)
+    %ok_bl:bool = call @jd::jobj_get_bool(%doc, %ko, %f)
+    %got_n:i64 = call @jd::jobj_get_i64(%doc, %kn, %z)
+    %ok_num:bool = eq.i64 %got_n %n42
+    %sp:i64 = call @jd::jobj_get_str_len(%doc, %ks, %out_len)
+    %sl:i64 = mem.load.i64 %out_len %z
+    %esp:i64 = str.ptr @s_exp_s
+    %esl:i64 = str.len @s_exp_s
+    %ok_str:bool = call @eq_bytes(%sp, %sl, %esp, %esl)
+
+    call.void @jd::jarena_reset(%a)
+    %ro:i64 = call @jd::jval_object(%a)
+    %kr:i64 = str.ptr @s_k_raw
+    %rp:i64 = str.ptr @s_raw_json
+    %rl:i64 = str.len @s_raw_json
+    %rv:i64 = call @jd::jval_raw_json(%a, %rp, %rl)
+    %osr:bool = call @jd::jobj_set(%a, %ro, %kr, %rv)
+    call.void @bufio::dbuf_clear(%out_db)
+    %owr:bool = call @jd::json_write_compact(%ro, %out_db)
+    %wrp:i64 = field.load @bufio::DynBuf.ptr %out_db
+    %wrl:i64 = field.load @bufio::DynBuf.len %out_db
+    %rcp:i64 = str.ptr @s_raw_compact
+    %rcl:i64 = str.len @s_raw_compact
+    %ok_raw:bool = call @eq_bytes(%wrp, %wrl, %rcp, %rcl)
+
+    call.void @jd::jarena_reset(%a)
+    %pip:i64 = str.ptr @s_pretty_in
+    %pil:i64 = str.len @s_pretty_in
+    %pv:i64 = call @jd::json_parse(%a, %pip, %pil)
+    call.void @bufio::dbuf_clear(%out_db)
+    %owp:bool = call @jd::json_write_pretty(%pv, %out_db)
+    %wpp:i64 = field.load @bufio::DynBuf.ptr %out_db
+    %wpl:i64 = field.load @bufio::DynBuf.len %out_db
+    %pep:i64 = str.ptr @s_pretty_exp
+    %pel:i64 = str.len @s_pretty_exp
+    %ok_pr:bool = call @eq_bytes(%wpp, %wpl, %pep, %pel)
+
+    %x1p:i64 = str.ptr @s_bad1
+    %x1l:i64 = str.len @s_bad1
+    %rj1:bool = call @is_rejected(%a, %x1p, %x1l)
+    %x2p:i64 = str.ptr @s_bad2
+    %x2l:i64 = str.len @s_bad2
+    %rj2:bool = call @is_rejected(%a, %x2p, %x2l)
+    %x3p:i64 = str.ptr @s_bad3
+    %x3l:i64 = str.len @s_bad3
+    %rj3:bool = call @is_rejected(%a, %x3p, %x3l)
+    %x4p:i64 = str.ptr @s_bad4
+    %x4l:i64 = str.len @s_bad4
+    %rj4:bool = call @is_rejected(%a, %x4p, %x4l)
+    %x5p:i64 = str.ptr @s_bad5
+    %x5l:i64 = str.len @s_bad5
+    %rj5:bool = call @is_rejected(%a, %x5p, %x5l)
+    %x6p:i64 = str.ptr @s_bad6
+    %x6l:i64 = str.len @s_bad6
+    %rj6:bool = call @is_rejected(%a, %x6p, %x6l)
+
+    %j0:bool = and.bool %ok_em %ok_bl
+    %j1:bool = and.bool %ok_num %ok_str
+    %j2:bool = and.bool %ok_raw %ok_pr
+    %j3:bool = and.bool %rj1 %rj2
+    %j4:bool = and.bool %rj3 %rj4
+    %j5:bool = and.bool %rj5 %rj6
+    %ja0:bool = and.bool %j0 %j1
+    %ja1:bool = and.bool %j2 %j3
+    %ja2:bool = and.bool %j4 %j5
+    %ja01:bool = and.bool %ja0 %ja1
+    %j_all:bool = and.bool %ja01 %ja2
+    cbr %j_all @stress(%z) @fail4
+
+  block @stress(%i:i64)
+    %done:bool = ge.i64 %i %c20
+    cbr %done @finish @stress_step
+  block @stress_step
+    call.void @jd::jarena_reset(%a)
+    %big:i64 = call @jd::jarena_alloc(%a, %c20000, %c8)
+    %big_ok:bool = ne.i64 %big %z
+    %ni:i64 = add.i64 %i %c1
+    cbr %big_ok @stress(%ni) @fail5
+
+  block @finish
+    call.void @jd::jarena_free(%a)
+    call.void @bufio::dbuf_free(%out_db)
+    call.void @bufio::dbuf_free(%line_db)
+    %okp:i64 = str.ptr @s_ok
+    %okl:i64 = str.len @s_ok
+    %w_ok:bool = call @bufio::fd_write_all(%c1, %okp, %okl)
+    ret.i64 %z
+  block @fail1
+    %r1:i64 = const.i64 1
+    ret.i64 %r1
+  block @fail2
+    %r2:i64 = const.i64 2
+    ret.i64 %r2
+  block @fail3
+    %r3:i64 = const.i64 3
+    ret.i64 %r3
+  block @fail4
+    %r4:i64 = const.i64 4
+    ret.i64 %r4
+  block @fail5
+    %r5:i64 = const.i64 5
+    ret.i64 %r5
+end
+"#;
+    fs::write(&main_path, src).expect("write std_bufio_jdom test");
+    let mut roots = std::collections::BTreeMap::new();
+    roots.insert("std".to_string(), std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("std"));
+    let prog = crate::frontend::load_program_with_roots(&main_path, &roots).expect("load std_bufio_jdom");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let img = arm64::compile_program_with_options(
+        &prog,
+        arm64::CompileOptions { debug_checks: true, ..Default::default() },
+    )
+    .expect("compile std_bufio_jdom");
+    let bin = dir.join("std_bufio_jdom_bin");
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size).expect("macho");
+    let otool_out = Command::new("otool").arg("-L").arg(&bin).output().expect("otool -L");
+    let otool_txt = String::from_utf8_lossy(&otool_out.stdout);
+    let dylibs: Vec<&str> = otool_txt
+        .lines()
+        .skip(1)
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(dylibs.len(), 1, "expected only libSystem.B.dylib, got: {:?}", dylibs);
+    assert!(dylibs[0].starts_with("/usr/lib/libSystem.B.dylib"), "got: {:?}", dylibs[0]);
+
+    let run_out = Command::new(&bin).output().expect("run std_bufio_jdom");
+    assert_eq!(run_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "OK\n");
+    assert!(
+        run_out.stderr.is_empty(),
+        "expected empty stderr (0 leaks), got: {:?}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let leaks_out = Command::new("leaks").arg("-atExit").arg("--").arg(&bin).output().expect("leaks -atExit");
+    let leaks_txt = String::from_utf8_lossy(&leaks_out.stdout);
+    assert!(
+        leaks_txt.contains("0 leaks for 0 total leaked bytes."),
+        "expected 0 leaks from /usr/bin/leaks, got:\n{}\nstderr:\n{}",
+        leaks_txt,
+        String::from_utf8_lossy(&leaks_out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,2163 @@
+module std_json_dom
+
+# Pure-linc RFC 8259 JSON parser, chunked arena DOM, and fast compact/pretty serializer (libSystem.B.dylib only).
+
+import "std/sys.linc" as sys
+import "std/bufio.linc" as bufio
+
+pub struct @JArena
+  head:i64
+  cur:i64
+  cur_off:i64
+  cur_cap:i64
+end
+
+pub struct @JVal
+  tag:i64
+  a:i64
+  b:i64
+  c:i64
+end
+
+pub struct @JItem
+  val:i64
+  next:i64
+end
+
+pub struct @JEntry
+  key_ptr:i64
+  key_len:i64
+  val:i64
+  next:i64
+end
+
+struct @JParser
+  arena:i64
+  src:i64
+  len:i64
+  pos:i64
+  depth:i64
+  scratch:i64
+end
+
+struct @JStrOut
+  ptr:i64
+  len:i64
+  escaped:i64
+end
+
+const @s_null:str = "null"
+const @s_true:str = "true"
+const @s_false:str = "false"
+const @s_empty_arr:str = "[]"
+const @s_empty_obj:str = "{}"
+const @s_colon_sp:str = ": "
+const @s_esc_quot:str = "\\\""
+const @s_esc_bs:str = "\\\\"
+const @s_esc_b:str = "\\b"
+const @s_esc_f:str = "\\f"
+const @s_esc_n:str = "\\n"
+const @s_esc_r:str = "\\r"
+const @s_esc_t:str = "\\t"
+const @s_esc_u00:str = "\\u00"
+const @s_hex_lo:str = "0123456789abcdef"
+const @s_spaces32:str = "                                "
+const @s_i64_min:str = "-9223372036854775808"
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+fn @is_ws(%b:i64) -> bool eff[pure]
+  block @entry
+    %sp:i64 = const.i64 32
+    %tab:i64 = const.i64 9
+    %lf:i64 = const.i64 10
+    %cr:i64 = const.i64 13
+    %e1:bool = eq.i64 %b %sp
+    %e2:bool = eq.i64 %b %tab
+    %e3:bool = eq.i64 %b %lf
+    %e4:bool = eq.i64 %b %cr
+    %a:bool = or.bool %e1 %e2
+    %b2:bool = or.bool %e3 %e4
+    %r:bool = or.bool %a %b2
+    ret.bool %r
+end
+
+fn @is_digit(%b:i64) -> bool eff[pure]
+  block @entry
+    %c0:i64 = const.i64 48
+    %c9:i64 = const.i64 57
+    %ge0:bool = ge.i64 %b %c0
+    %le9:bool = le.i64 %b %c9
+    %r:bool = and.bool %ge0 %le9
+    ret.bool %r
+end
+
+fn @hex_val(%b:i64) -> i64 eff[pure]
+  block @entry
+    %c48:i64 = const.i64 48
+    %c57:i64 = const.i64 57
+    %c65:i64 = const.i64 65
+    %c70:i64 = const.i64 70
+    %c97:i64 = const.i64 97
+    %c102:i64 = const.i64 102
+    %ge0:bool = ge.i64 %b %c48
+    %le9:bool = le.i64 %b %c57
+    %is_d:bool = and.bool %ge0 %le9
+    cbr %is_d @ret_d @chk_up
+  block @ret_d
+    %rd:i64 = sub.i64 %b %c48
+    ret.i64 %rd
+  block @chk_up
+    %geA:bool = ge.i64 %b %c65
+    %leF:bool = le.i64 %b %c70
+    %is_u:bool = and.bool %geA %leF
+    cbr %is_u @ret_u @chk_lo
+  block @ret_u
+    %c55:i64 = const.i64 55
+    %ru:i64 = sub.i64 %b %c55
+    ret.i64 %ru
+  block @chk_lo
+    %gea:bool = ge.i64 %b %c97
+    %lef:bool = le.i64 %b %c102
+    %is_l:bool = and.bool %gea %lef
+    cbr %is_l @ret_l @ret_bad
+  block @ret_l
+    %c87:i64 = const.i64 87
+    %rl:i64 = sub.i64 %b %c87
+    ret.i64 %rl
+  block @ret_bad
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+fn @align_up(%off:i64, %align:i64) -> i64 eff[pure]
+  block @entry
+    %one:i64 = const.i64 1
+    %le1:bool = le.i64 %align %one
+    cbr %le1 @ret_self @do_align
+  block @do_align
+    %r:i64 = rem.i64 %off %align
+    %z:i64 = const.i64 0
+    %is_aligned:bool = eq.i64 %r %z
+    cbr %is_aligned @ret_self @add_pad
+  block @add_pad
+    %pad:i64 = sub.i64 %align %r
+    %res:i64 = add.i64 %off %pad
+    ret.i64 %res
+  block @ret_self
+    ret.i64 %off
+end
+
+# ---------------------------------------------------------------------------
+# Chunked Arena (JArena)
+# Chunk header layout (16B): [0] next:i64, [8] cap:i64
+# ---------------------------------------------------------------------------
+
+pub fn @jarena_init(%a:i64, %init_cap:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %min_cap:i64 = const.i64 16384
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %is_null:bool = eq.i64 %a %z
+    cbr %is_null @ret_false @alloc
+  block @alloc
+    %too_small:bool = lt.i64 %init_cap %min_cap
+    %cap:i64 = select.i64 %too_small %min_cap %init_cap
+    %head:i64 = call @sys::c_malloc(%cap)
+    %h_null:bool = eq.i64 %head %z
+    cbr %h_null @alloc_fail @ok
+  block @alloc_fail
+    field.store @JArena.head %a %z
+    field.store @JArena.cur %a %z
+    field.store @JArena.cur_off %a %z
+    field.store @JArena.cur_cap %a %z
+    ret.bool %f
+  block @ok
+    mem.store.i64 %head %z %z
+    mem.store.i64 %head %c8 %cap
+    field.store @JArena.head %a %head
+    field.store @JArena.cur %a %head
+    field.store @JArena.cur_off %a %c16
+    field.store @JArena.cur_cap %a %cap
+    ret.bool %t
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jarena_reset(%a:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %is_null:bool = eq.i64 %a %z
+    cbr %is_null @done @chk_head
+  block @chk_head
+    %head:i64 = field.load @JArena.head %a
+    %h_null:bool = eq.i64 %head %z
+    cbr %h_null @zero_arena @start_free
+  block @zero_arena
+    field.store @JArena.cur %a %z
+    field.store @JArena.cur_off %a %z
+    field.store @JArena.cur_cap %a %z
+    br @done
+  block @start_free
+    %first_ovf:i64 = mem.load.i64 %head %z
+    br @free_loop(%first_ovf)
+  block @free_loop(%node:i64)
+    %end_list:bool = eq.i64 %node %z
+    cbr %end_list @reset_head @free_step
+  block @free_step
+    %next:i64 = mem.load.i64 %node %z
+    call.void @sys::c_free(%node)
+    br @free_loop(%next)
+  block @reset_head
+    mem.store.i64 %head %z %z
+    %hcap:i64 = mem.load.i64 %head %c8
+    field.store @JArena.cur %a %head
+    field.store @JArena.cur_off %a %c16
+    field.store @JArena.cur_cap %a %hcap
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @jarena_free(%a:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %a %z
+    cbr %is_null @done @start_free
+  block @start_free
+    %head:i64 = field.load @JArena.head %a
+    br @free_loop(%head)
+  block @free_loop(%node:i64)
+    %end_list:bool = eq.i64 %node %z
+    cbr %end_list @zero_fields @free_step
+  block @free_step
+    %next:i64 = mem.load.i64 %node %z
+    call.void @sys::c_free(%node)
+    br @free_loop(%next)
+  block @zero_fields
+    field.store @JArena.head %a %z
+    field.store @JArena.cur %a %z
+    field.store @JArena.cur_off %a %z
+    field.store @JArena.cur_cap %a %z
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @jarena_alloc(%a:i64, %size:i64, %align:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %c32:i64 = const.i64 32
+    %half_max:i64 = const.i64 4611686018427387903
+    %max_minus_pad:i64 = const.i64 9223372036854775775
+    %a_null:bool = eq.i64 %a %z
+    %neg_sz:bool = lt.i64 %size %z
+    %bad0:bool = or.bool %a_null %neg_sz
+    cbr %bad0 @ret_null @load_cur
+  block @load_cur
+    %cur:i64 = field.load @JArena.cur %a
+    %cur_off:i64 = field.load @JArena.cur_off %a
+    %cur_cap:i64 = field.load @JArena.cur_cap %a
+    %cur_null:bool = eq.i64 %cur %z
+    cbr %cur_null @ret_null @try_cur
+  block @try_cur
+    %al_raw:bool = le.i64 %align %c1
+    %eff_align:i64 = select.i64 %al_raw %c1 %align
+    %aligned:i64 = call @align_up(%cur_off, %eff_align)
+    %ovf1:bool = lt.i64 %aligned %cur_off
+    cbr %ovf1 @ret_null @chk_end
+  block @chk_end
+    %end_off:i64 = add.i64 %aligned %size
+    %ovf2:bool = lt.i64 %end_off %aligned
+    cbr %ovf2 @ret_null @chk_fit
+  block @chk_fit
+    %fits:bool = le.i64 %end_off %cur_cap
+    cbr %fits @take_cur @need_new
+  block @take_cur
+    field.store @JArena.cur_off %a %end_off
+    %ptr:i64 = add.i64 %cur %aligned
+    ret.i64 %ptr
+  block @need_new
+    %too_big:bool = gt.i64 %size %max_minus_pad
+    cbr %too_big @ret_null @calc_cap
+  block @calc_cap
+    %need_min0:i64 = add.i64 %size %c32
+    %pad_extra:i64 = add.i64 %eff_align %c16
+    %need_b_chk:bool = gt.i64 %eff_align %c16
+    cbr %need_b_chk @calc_cap_big_align @calc_cap_std(%need_min0)
+  block @calc_cap_big_align
+    %max_big:i64 = sub.i64 %max_minus_pad %eff_align
+    %ovf_big:bool = gt.i64 %size %max_big
+    cbr %ovf_big @ret_null @calc_cap_big_ok
+  block @calc_cap_big_ok
+    %need_big:i64 = add.i64 %size %pad_extra
+    br @calc_cap_std(%need_big)
+  block @calc_cap_std(%min_need:i64)
+    %can_dbl:bool = le.i64 %cur_cap %half_max
+    %dbl_raw:i64 = mul.i64 %cur_cap %c2
+    %dbl:i64 = select.i64 %can_dbl %dbl_raw %min_need
+    %use_dbl:bool = gt.i64 %dbl %min_need
+    %new_cap:i64 = select.i64 %use_dbl %dbl %min_need
+    %chunk:i64 = call @sys::c_malloc(%new_cap)
+    %ch_null:bool = eq.i64 %chunk %z
+    cbr %ch_null @ret_null @init_chunk
+  block @init_chunk
+    mem.store.i64 %chunk %z %z
+    mem.store.i64 %chunk %c8 %new_cap
+    mem.store.i64 %cur %z %chunk
+    %off0:i64 = call @align_up(%c16, %eff_align)
+    %end0:i64 = add.i64 %off0 %size
+    field.store @JArena.cur %a %chunk
+    field.store @JArena.cur_off %a %end0
+    field.store @JArena.cur_cap %a %new_cap
+    %nptr:i64 = add.i64 %chunk %off0
+    ret.i64 %nptr
+  block @ret_null
+    ret.i64 %z
+end
+
+# ---------------------------------------------------------------------------
+# Internal DOM allocators & key helpers
+# ---------------------------------------------------------------------------
+
+fn @alloc_jval(%a:i64, %tag:i64, %va:i64, %vb:i64, %vc:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %sz:i64 = const.i64 32
+    %al:i64 = const.i64 8
+    %p:i64 = call @jarena_alloc(%a, %sz, %al)
+    %p_null:bool = eq.i64 %p %z
+    cbr %p_null @ret_null @init
+  block @init
+    field.store @JVal.tag %p %tag
+    field.store @JVal.a %p %va
+    field.store @JVal.b %p %vb
+    field.store @JVal.c %p %vc
+    ret.i64 %p
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @arena_dup_nul(%a:i64, %ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %neg:bool = lt.i64 %len %z
+    cbr %neg @ret_null @chk_src
+  block @chk_src
+    %pos:bool = gt.i64 %len %z
+    %p_null:bool = eq.i64 %ptr %z
+    %bad:bool = and.bool %pos %p_null
+    cbr %bad @ret_null @alloc
+  block @alloc
+    %sz:i64 = add.i64 %len %c1
+    %dst:i64 = call @jarena_alloc(%a, %sz, %c1)
+    %d_null:bool = eq.i64 %dst %z
+    cbr %d_null @ret_null @maybe_copy
+  block @maybe_copy
+    cbr %pos @do_copy @term
+  block @do_copy
+    %ign:i64 = call @sys::c_memcpy(%dst, %ptr, %len)
+    br @term
+  block @term
+    mem.store.u8 %dst %len %z
+    ret.i64 %dst
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @find_entry(%obj:i64, %kptr:i64, %klen:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %head:i64 = field.load @JVal.a %obj
+    br @loop(%head)
+  block @loop(%ent:i64)
+    %end_l:bool = eq.i64 %ent %z
+    cbr %end_l @ret_null @chk_len
+  block @chk_len
+    %elen:i64 = field.load @JEntry.key_len %ent
+    %same_len:bool = eq.i64 %elen %klen
+    cbr %same_len @chk_zero @next_ent
+  block @chk_zero
+    %is_z:bool = eq.i64 %klen %z
+    cbr %is_z @ret_found @cmp_bytes
+  block @cmp_bytes
+    %eptr:i64 = field.load @JEntry.key_ptr %ent
+    %rc:i64 = call @sys::c_memcmp(%eptr, %kptr, %klen)
+    %eq_b:bool = eq.i64 %rc %z
+    cbr %eq_b @ret_found @next_ent
+  block @next_ent
+    %nxt:i64 = field.load @JEntry.next %ent
+    br @loop(%nxt)
+  block @ret_found
+    ret.i64 %ent
+  block @ret_null
+    ret.i64 %z
+end
+
+# ---------------------------------------------------------------------------
+# Constructors & Mutators
+# ---------------------------------------------------------------------------
+
+pub fn @jval_null(%a:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %p:i64 = call @alloc_jval(%a, %z, %z, %z, %z)
+    ret.i64 %p
+end
+
+pub fn @jval_bool(%a:i64, %v:bool) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %bv:i64 = select.i64 %v %c1 %z
+    %p:i64 = call @alloc_jval(%a, %c1, %bv, %z, %z)
+    ret.i64 %p
+end
+
+pub fn @jval_i64(%a:i64, %v:i64) -> i64 eff[io]
+  block @entry
+    %tmp:i64 = stack.alloc 32 8
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c10:i64 = const.i64 10
+    %c32:i64 = const.i64 32
+    %c45:i64 = const.i64 45
+    %c48:i64 = const.i64 48
+    %imin:i64 = const.i64 -9223372036854775808
+    %is_zero:bool = eq.i64 %v %z
+    cbr %is_zero @emit_zero @chk_min
+  block @emit_zero
+    mem.store.u8 %tmp %z %c48
+    br @store_buf(%tmp, %c1)
+  block @chk_min
+    %is_min:bool = eq.i64 %v %imin
+    cbr %is_min @emit_min @chk_neg
+  block @emit_min
+    %mp:i64 = str.ptr @s_i64_min
+    %ml:i64 = str.len @s_i64_min
+    br @store_buf(%mp, %ml)
+  block @chk_neg
+    %is_neg:bool = lt.i64 %v %z
+    %nv:i64 = neg.i64 %v
+    %abs_v:i64 = select.i64 %is_neg %nv %v
+    br @fmt_loop(%abs_v, %c32)
+  block @fmt_loop(%cur:i64, %pos:i64)
+    %done:bool = eq.i64 %cur %z
+    cbr %done @maybe_sign(%pos) @fmt_step
+  block @fmt_step
+    %q:i64 = div.i64 %cur %c10
+    %r:i64 = rem.i64 %cur %c10
+    %ch:i64 = add.i64 %r %c48
+    %npos:i64 = sub.i64 %pos %c1
+    mem.store.u8 %tmp %npos %ch
+    br @fmt_loop(%q, %npos)
+  block @maybe_sign(%spos:i64)
+    cbr %is_neg @put_sign @from_tmp(%spos)
+  block @put_sign
+    %fpos:i64 = sub.i64 %spos %c1
+    mem.store.u8 %tmp %fpos %c45
+    br @from_tmp(%fpos)
+  block @from_tmp(%start:i64)
+    %sp:i64 = add.i64 %tmp %start
+    %sl:i64 = sub.i64 %c32 %start
+    br @store_buf(%sp, %sl)
+  block @store_buf(%src_p:i64, %src_l:i64)
+    %dup:i64 = call @arena_dup_nul(%a, %src_p, %src_l)
+    %d_null:bool = eq.i64 %dup %z
+    cbr %d_null @ret_null @mk_val
+  block @mk_val
+    %jv:i64 = call @alloc_jval(%a, %c2, %dup, %src_l, %z)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jval_str_len(%a:i64, %ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c3:i64 = const.i64 3
+    %dup:i64 = call @arena_dup_nul(%a, %ptr, %len)
+    %d_null:bool = eq.i64 %dup %z
+    cbr %d_null @ret_null @mk_val
+  block @mk_val
+    %jv:i64 = call @alloc_jval(%a, %c3, %dup, %len, %z)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jval_str_cstr(%a:i64, %cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %is_null:bool = eq.i64 %cstr %z
+    cbr %is_null @ret_null @make
+  block @make
+    %n:i64 = call @sys::c_strlen(%cstr)
+    %jv:i64 = call @jval_str_len(%a, %cstr, %n)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jval_raw_json(%a:i64, %ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c6:i64 = const.i64 6
+    %neg:bool = lt.i64 %len %z
+    %pos:bool = gt.i64 %len %z
+    %p_null:bool = eq.i64 %ptr %z
+    %bad_p:bool = and.bool %pos %p_null
+    %bad:bool = or.bool %neg %bad_p
+    cbr %bad @ret_null @mk_val
+  block @mk_val
+    %jv:i64 = call @alloc_jval(%a, %c6, %ptr, %len, %z)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jval_array(%a:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c4:i64 = const.i64 4
+    %jv:i64 = call @alloc_jval(%a, %c4, %z, %z, %z)
+    ret.i64 %jv
+end
+
+pub fn @jval_object(%a:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c5:i64 = const.i64 5
+    %jv:i64 = call @alloc_jval(%a, %c5, %z, %z, %z)
+    ret.i64 %jv
+end
+
+pub fn @jarr_push(%a:i64, %arr:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %arr_n:bool = eq.i64 %arr %z
+    %val_n:bool = eq.i64 %val %z
+    %bad0:bool = or.bool %arr_n %val_n
+    cbr %bad0 @ret_false @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %arr
+    %is_arr:bool = eq.i64 %tag %c4
+    cbr %is_arr @alloc_item @ret_false
+  block @alloc_item
+    %item:i64 = call @jarena_alloc(%a, %c16, %c8)
+    %it_n:bool = eq.i64 %item %z
+    cbr %it_n @ret_false @link
+  block @link
+    field.store @JItem.val %item %val
+    field.store @JItem.next %item %z
+    %tail:i64 = field.load @JVal.c %arr
+    %cnt:i64 = field.load @JVal.b %arr
+    %empty:bool = eq.i64 %tail %z
+    cbr %empty @set_head @set_tail
+  block @set_head
+    field.store @JVal.a %arr %item
+    field.store @JVal.c %arr %item
+    field.store @JVal.b %arr %c1
+    ret.bool %t
+  block @set_tail
+    field.store @JItem.next %tail %item
+    field.store @JVal.c %arr %item
+    %ncnt:i64 = add.i64 %cnt %c1
+    field.store @JVal.b %arr %ncnt
+    ret.bool %t
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_len(%a:i64, %obj:i64, %kptr:i64, %klen:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c5:i64 = const.i64 5
+    %c8:i64 = const.i64 8
+    %c32:i64 = const.i64 32
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %obj_n:bool = eq.i64 %obj %z
+    %val_n:bool = eq.i64 %val %z
+    %k_neg:bool = lt.i64 %klen %z
+    %b0:bool = or.bool %obj_n %val_n
+    %b1:bool = or.bool %b0 %k_neg
+    cbr %b1 @ret_false @chk_kptr
+  block @chk_kptr
+    %k_pos:bool = gt.i64 %klen %z
+    %kp_n:bool = eq.i64 %kptr %z
+    %bad_kp:bool = and.bool %k_pos %kp_n
+    cbr %bad_kp @ret_false @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %obj
+    %is_obj:bool = eq.i64 %tag %c5
+    cbr %is_obj @lookup @ret_false
+  block @lookup
+    %existing:i64 = call @find_entry(%obj, %kptr, %klen)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @overwrite @new_entry
+  block @overwrite
+    field.store @JEntry.val %existing %val
+    ret.bool %t
+  block @new_entry
+    %kdup:i64 = call @arena_dup_nul(%a, %kptr, %klen)
+    %kd_n:bool = eq.i64 %kdup %z
+    cbr %kd_n @ret_false @alloc_ent
+  block @alloc_ent
+    %ent:i64 = call @jarena_alloc(%a, %c32, %c8)
+    %e_n:bool = eq.i64 %ent %z
+    cbr %e_n @ret_false @link
+  block @link
+    field.store @JEntry.key_ptr %ent %kdup
+    field.store @JEntry.key_len %ent %klen
+    field.store @JEntry.val %ent %val
+    field.store @JEntry.next %ent %z
+    %tail:i64 = field.load @JVal.c %obj
+    %cnt:i64 = field.load @JVal.b %obj
+    %empty:bool = eq.i64 %tail %z
+    cbr %empty @set_head @set_tail
+  block @set_head
+    field.store @JVal.a %obj %ent
+    field.store @JVal.c %obj %ent
+    field.store @JVal.b %obj %c1
+    ret.bool %t
+  block @set_tail
+    field.store @JEntry.next %tail %ent
+    field.store @JVal.c %obj %ent
+    %ncnt:i64 = add.i64 %cnt %c1
+    field.store @JVal.b %obj %ncnt
+    ret.bool %t
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set(%a:i64, %obj:i64, %key_cstr:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %k_n:bool = eq.i64 %key_cstr %z
+    cbr %k_n @ret_false @do_set
+  block @do_set
+    %klen:i64 = call @sys::c_strlen(%key_cstr)
+    %ok:bool = call @jobj_set_len(%a, %obj, %key_cstr, %klen, %val)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_cstr(%a:i64, %obj:i64, %key_cstr:i64, %val_cstr:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %v:i64 = call @jval_str_cstr(%a, %val_cstr)
+    %v_n:bool = eq.i64 %v %z
+    cbr %v_n @ret_false @do_set
+  block @do_set
+    %ok:bool = call @jobj_set(%a, %obj, %key_cstr, %v)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_str_len(%a:i64, %obj:i64, %key_cstr:i64, %ptr:i64, %len:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %v:i64 = call @jval_str_len(%a, %ptr, %len)
+    %v_n:bool = eq.i64 %v %z
+    cbr %v_n @ret_false @do_set
+  block @do_set
+    %ok:bool = call @jobj_set(%a, %obj, %key_cstr, %v)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_i64(%a:i64, %obj:i64, %key_cstr:i64, %v:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %jv:i64 = call @jval_i64(%a, %v)
+    %jv_n:bool = eq.i64 %jv %z
+    cbr %jv_n @ret_false @do_set
+  block @do_set
+    %ok:bool = call @jobj_set(%a, %obj, %key_cstr, %jv)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_bool(%a:i64, %obj:i64, %key_cstr:i64, %v:bool) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %jv:i64 = call @jval_bool(%a, %v)
+    %jv_n:bool = eq.i64 %jv %z
+    cbr %jv_n @ret_false @do_set
+  block @do_set
+    %ok:bool = call @jobj_set(%a, %obj, %key_cstr, %jv)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+pub fn @jobj_set_or_null(%a:i64, %obj:i64, %key_cstr:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %v_n:bool = eq.i64 %val %z
+    cbr %v_n @make_null @do_set(%val)
+  block @make_null
+    %nv:i64 = call @jval_null(%a)
+    %nv_n:bool = eq.i64 %nv %z
+    cbr %nv_n @ret_false @do_set(%nv)
+  block @do_set(%use_v:i64)
+    %ok:bool = call @jobj_set(%a, %obj, %key_cstr, %use_v)
+    ret.bool %ok
+  block @ret_false
+    ret.bool %f
+end
+
+# ---------------------------------------------------------------------------
+# Accessors
+# ---------------------------------------------------------------------------
+
+pub fn @jval_tag(%v:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %neg1:i64 = const.i64 -1
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_none @load_t
+  block @load_t
+    %t:i64 = field.load @JVal.tag %v
+    ret.i64 %t
+  block @ret_none
+    ret.i64 %neg1
+end
+
+pub fn @jval_is_null(%v:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_true @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_z:bool = eq.i64 %tag %z
+    ret.bool %is_z
+  block @ret_true
+    ret.bool %t
+end
+
+pub fn @jval_as_bool(%v:i64, %default:bool) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_def @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_b:bool = eq.i64 %tag %c1
+    cbr %is_b @load_v @ret_def
+  block @load_v
+    %va:i64 = field.load @JVal.a %v
+    %res:bool = ne.i64 %va %z
+    ret.bool %res
+  block @ret_def
+    ret.bool %default
+end
+
+pub fn @jval_as_i64(%v:i64, %default:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c7:i64 = const.i64 7
+    %c8:i64 = const.i64 8
+    %c10:i64 = const.i64 10
+    %c45:i64 = const.i64 45
+    %c48:i64 = const.i64 48
+    %cutoff:i64 = const.i64 -922337203685477580
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_def @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_num:bool = eq.i64 %tag %c2
+    cbr %is_num @load_slice @ret_def
+  block @load_slice
+    %ptr:i64 = field.load @JVal.a %v
+    %len:i64 = field.load @JVal.b %v
+    %p_n:bool = eq.i64 %ptr %z
+    %empty:bool = le.i64 %len %z
+    %bad:bool = or.bool %p_n %empty
+    cbr %bad @ret_def @chk_sign
+  block @chk_sign
+    %ch0:i64 = mem.load.u8 %ptr %z
+    %is_neg:bool = eq.i64 %ch0 %c45
+    %start:i64 = select.i64 %is_neg %c1 %z
+    %no_dig:bool = ge.i64 %start %len
+    cbr %no_dig @ret_def @chk_lead_zero
+  block @chk_lead_zero
+    %d0:i64 = mem.load.u8 %ptr %start
+    %is_z0:bool = eq.i64 %d0 %c48
+    %rem_len:i64 = sub.i64 %len %start
+    %gt1:bool = gt.i64 %rem_len %c1
+    %bad_lz:bool = and.bool %is_z0 %gt1
+    cbr %bad_lz @ret_def @loop(%start, %z)
+  block @loop(%i:i64, %acc:i64)
+    %done:bool = ge.i64 %i %len
+    cbr %done @finish(%acc) @step
+  block @step
+    %ch:i64 = mem.load.u8 %ptr %i
+    %is_d:bool = call @is_digit(%ch)
+    cbr %is_d @chk_ovf @ret_def
+  block @chk_ovf
+    %d:i64 = sub.i64 %ch %c48
+    %lt_cut:bool = lt.i64 %acc %cutoff
+    cbr %lt_cut @ret_def @chk_eq_cut
+  block @chk_eq_cut
+    %eq_cut:bool = eq.i64 %acc %cutoff
+    cbr %eq_cut @chk_last_d @accum
+  block @chk_last_d
+    %lim:i64 = select.i64 %is_neg %c8 %c7
+    %over_d:bool = gt.i64 %d %lim
+    cbr %over_d @ret_def @accum
+  block @accum
+    %acc10:i64 = mul.i64 %acc %c10
+    %nacc:i64 = sub.i64 %acc10 %d
+    %ni:i64 = add.i64 %i %c1
+    br @loop(%ni, %nacc)
+  block @finish(%facc:i64)
+    cbr %is_neg @ret_neg @ret_pos
+  block @ret_neg
+    ret.i64 %facc
+  block @ret_pos
+    %pv:i64 = neg.i64 %facc
+    ret.i64 %pv
+  block @ret_def
+    ret.i64 %default
+end
+
+pub fn @jval_str_ptr(%v:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c3:i64 = const.i64 3
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_null @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_s:bool = eq.i64 %tag %c3
+    cbr %is_s @ret_ptr @ret_null
+  block @ret_ptr
+    %p:i64 = field.load @JVal.a %v
+    ret.i64 %p
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jval_str_len_get(%v:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c3:i64 = const.i64 3
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_zero @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_s:bool = eq.i64 %tag %c3
+    cbr %is_s @ret_len @ret_zero
+  block @ret_len
+    %l:i64 = field.load @JVal.b %v
+    ret.i64 %l
+  block @ret_zero
+    ret.i64 %z
+end
+
+pub fn @jarr_len(%v:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c4:i64 = const.i64 4
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_zero @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_a:bool = eq.i64 %tag %c4
+    cbr %is_a @ret_len @ret_zero
+  block @ret_len
+    %l:i64 = field.load @JVal.b %v
+    ret.i64 %l
+  block @ret_zero
+    ret.i64 %z
+end
+
+pub fn @jarr_head(%v:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c4:i64 = const.i64 4
+    %is_n:bool = eq.i64 %v %z
+    cbr %is_n @ret_null @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_a:bool = eq.i64 %tag %c4
+    cbr %is_a @ret_h @ret_null
+  block @ret_h
+    %h:i64 = field.load @JVal.a %v
+    ret.i64 %h
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jobj_get(%obj:i64, %key_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c5:i64 = const.i64 5
+    %o_n:bool = eq.i64 %obj %z
+    %k_n:bool = eq.i64 %key_cstr %z
+    %bad:bool = or.bool %o_n %k_n
+    cbr %bad @ret_null @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %obj
+    %is_o:bool = eq.i64 %tag %c5
+    cbr %is_o @lookup @ret_null
+  block @lookup
+    %klen:i64 = call @sys::c_strlen(%key_cstr)
+    %ent:i64 = call @find_entry(%obj, %key_cstr, %klen)
+    %e_n:bool = eq.i64 %ent %z
+    cbr %e_n @ret_null @ret_val
+  block @ret_val
+    %v:i64 = field.load @JEntry.val %ent
+    ret.i64 %v
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jobj_get_str(%obj:i64, %key_cstr:i64) -> i64 eff[io]
+  block @entry
+    %v:i64 = call @jobj_get(%obj, %key_cstr)
+    %p:i64 = call @jval_str_ptr(%v)
+    ret.i64 %p
+end
+
+pub fn @jobj_get_str_len(%obj:i64, %key_cstr:i64, %out_len:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c3:i64 = const.i64 3
+    %has_out:bool = ne.i64 %out_len %z
+    cbr %has_out @zero_out @lookup
+  block @zero_out
+    mem.store.i64 %out_len %z %z
+    br @lookup
+  block @lookup
+    %v:i64 = call @jobj_get(%obj, %key_cstr)
+    %v_n:bool = eq.i64 %v %z
+    cbr %v_n @ret_null @chk_tag
+  block @chk_tag
+    %tag:i64 = field.load @JVal.tag %v
+    %is_s:bool = eq.i64 %tag %c3
+    cbr %is_s @found @ret_null
+  block @found
+    %p:i64 = field.load @JVal.a %v
+    %l:i64 = field.load @JVal.b %v
+    cbr %has_out @store_l @ret_p
+  block @store_l
+    mem.store.i64 %out_len %z %l
+    br @ret_p
+  block @ret_p
+    ret.i64 %p
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @jobj_get_bool(%obj:i64, %key_cstr:i64, %default:bool) -> bool eff[io]
+  block @entry
+    %v:i64 = call @jobj_get(%obj, %key_cstr)
+    %r:bool = call @jval_as_bool(%v, %default)
+    ret.bool %r
+end
+
+pub fn @jobj_get_i64(%obj:i64, %key_cstr:i64, %default:i64) -> i64 eff[io]
+  block @entry
+    %v:i64 = call @jobj_get(%obj, %key_cstr)
+    %r:i64 = call @jval_as_i64(%v, %default)
+    ret.i64 %r
+end
+
+# ---------------------------------------------------------------------------
+# Strict RFC 8259 Parser
+# ---------------------------------------------------------------------------
+
+fn @skip_ws(%p:i64) -> void eff[io]
+  block @entry
+    %c1:i64 = const.i64 1
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos0:i64 = field.load @JParser.pos %p
+    br @loop(%pos0)
+  block @loop(%pos:i64)
+    %done:bool = ge.i64 %pos %len
+    cbr %done @save(%pos) @chk
+  block @chk
+    %b:i64 = mem.load.u8 %src %pos
+    %ws:bool = call @is_ws(%b)
+    %npos:i64 = add.i64 %pos %c1
+    cbr %ws @loop(%npos) @save(%pos)
+  block @save(%fpos:i64)
+    field.store @JParser.pos %p %fpos
+    ret.void
+end
+
+fn @parse_hex4(%p:i64, %out_cp:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos:i64 = field.load @JParser.pos %p
+    %end_need:i64 = add.i64 %pos %c4
+    %no_room:bool = gt.i64 %end_need %len
+    cbr %no_room @fail @loop(%z, %z)
+  block @loop(%i:i64, %acc:i64)
+    %done:bool = ge.i64 %i %c4
+    cbr %done @ok(%acc) @step
+  block @step
+    %idx:i64 = add.i64 %pos %i
+    %ch:i64 = mem.load.u8 %src %idx
+    %hv:i64 = call @hex_val(%ch)
+    %bad:bool = lt.i64 %hv %z
+    cbr %bad @fail @accum
+  block @accum
+    %sh:i64 = shl.i64 %acc %c4
+    %nacc:i64 = or.i64 %sh %hv
+    %ni:i64 = add.i64 %i %c1
+    br @loop(%ni, %nacc)
+  block @ok(%val:i64)
+    field.store @JParser.pos %p %end_need
+    mem.store.i64 %out_cp %z %val
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+fn @push_utf8(%dbuf:i64, %cp:i64) -> bool eff[io]
+  block @entry
+    %c6:i64 = const.i64 6
+    %c12:i64 = const.i64 12
+    %c18:i64 = const.i64 18
+    %c63:i64 = const.i64 63
+    %c128:i64 = const.i64 128
+    %c192:i64 = const.i64 192
+    %c224:i64 = const.i64 224
+    %c240:i64 = const.i64 240
+    %c2048:i64 = const.i64 2048
+    %c65536:i64 = const.i64 65536
+    %f:bool = const.bool false
+    %lt128:bool = lt.i64 %cp %c128
+    cbr %lt128 @one_b @chk2
+  block @one_b
+    %ok1:bool = call @bufio::dbuf_push_u8(%dbuf, %cp)
+    ret.bool %ok1
+  block @chk2
+    %lt2048:bool = lt.i64 %cp %c2048
+    cbr %lt2048 @two_b @chk3
+  block @two_b
+    %hi2:i64 = ushr.i64 %cp %c6
+    %b2_0:i64 = or.i64 %c192 %hi2
+    %lo2:i64 = and.i64 %cp %c63
+    %b2_1:i64 = or.i64 %c128 %lo2
+    %o2a:bool = call @bufio::dbuf_push_u8(%dbuf, %b2_0)
+    cbr %o2a @two_b2 @fail
+  block @two_b2
+    %o2b:bool = call @bufio::dbuf_push_u8(%dbuf, %b2_1)
+    ret.bool %o2b
+  block @chk3
+    %lt65536:bool = lt.i64 %cp %c65536
+    cbr %lt65536 @three_b @four_b
+  block @three_b
+    %hi3:i64 = ushr.i64 %cp %c12
+    %b3_0:i64 = or.i64 %c224 %hi3
+    %m3s:i64 = ushr.i64 %cp %c6
+    %m3:i64 = and.i64 %m3s %c63
+    %b3_1:i64 = or.i64 %c128 %m3
+    %lo3:i64 = and.i64 %cp %c63
+    %b3_2:i64 = or.i64 %c128 %lo3
+    %o3a:bool = call @bufio::dbuf_push_u8(%dbuf, %b3_0)
+    cbr %o3a @three_b2 @fail
+  block @three_b2
+    %o3b:bool = call @bufio::dbuf_push_u8(%dbuf, %b3_1)
+    cbr %o3b @three_b3 @fail
+  block @three_b3
+    %o3c:bool = call @bufio::dbuf_push_u8(%dbuf, %b3_2)
+    ret.bool %o3c
+  block @four_b
+    %hi4:i64 = ushr.i64 %cp %c18
+    %b4_0:i64 = or.i64 %c240 %hi4
+    %m4a_s:i64 = ushr.i64 %cp %c12
+    %m4a:i64 = and.i64 %m4a_s %c63
+    %b4_1:i64 = or.i64 %c128 %m4a
+    %m4b_s:i64 = ushr.i64 %cp %c6
+    %m4b:i64 = and.i64 %m4b_s %c63
+    %b4_2:i64 = or.i64 %c128 %m4b
+    %lo4:i64 = and.i64 %cp %c63
+    %b4_3:i64 = or.i64 %c128 %lo4
+    %o4a:bool = call @bufio::dbuf_push_u8(%dbuf, %b4_0)
+    cbr %o4a @four_b2 @fail
+  block @four_b2
+    %o4b:bool = call @bufio::dbuf_push_u8(%dbuf, %b4_1)
+    cbr %o4b @four_b3 @fail
+  block @four_b3
+    %o4c:bool = call @bufio::dbuf_push_u8(%dbuf, %b4_2)
+    cbr %o4c @four_b4 @fail
+  block @four_b4
+    %o4d:bool = call @bufio::dbuf_push_u8(%dbuf, %b4_3)
+    ret.bool %o4d
+  block @fail
+    ret.bool %f
+end
+
+# Parses a JSON string starting at '"'. Writes @JStrOut { ptr, len, escaped }.
+# If escaped == 0, ptr points directly into parser.src (zero-copy).
+# If escaped == 1, ptr points into parser.scratch (valid until next escaped string).
+fn @parse_string_raw(%p:i64, %out:i64) -> bool eff[io]
+  block @entry
+    %cp1:i64 = stack.alloc 8 8
+    %cp2:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c8:i64 = const.i64 8
+    %c9:i64 = const.i64 9
+    %c10:i64 = const.i64 10
+    %c12:i64 = const.i64 12
+    %c13:i64 = const.i64 13
+    %c32:i64 = const.i64 32
+    %c34:i64 = const.i64 34
+    %c47:i64 = const.i64 47
+    %c92:i64 = const.i64 92
+    %c98:i64 = const.i64 98
+    %c102:i64 = const.i64 102
+    %c110:i64 = const.i64 110
+    %c114:i64 = const.i64 114
+    %c116:i64 = const.i64 116
+    %c117:i64 = const.i64 117
+    %hi_min:i64 = const.i64 55296
+    %hi_max:i64 = const.i64 56319
+    %lo_min:i64 = const.i64 56320
+    %lo_max:i64 = const.i64 57343
+    %c65536:i64 = const.i64 65536
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos0:i64 = field.load @JParser.pos %p
+    %scratch:i64 = field.load @JParser.scratch %p
+    %eof0:bool = ge.i64 %pos0 %len
+    cbr %eof0 @fail @chk_open
+  block @chk_open
+    %open_ch:i64 = mem.load.u8 %src %pos0
+    %is_q:bool = eq.i64 %open_ch %c34
+    cbr %is_q @start_scan @fail
+  block @start_scan
+    %start:i64 = add.i64 %pos0 %c1
+    br @fast_loop(%start)
+  block @fast_loop(%i:i64)
+    %eof1:bool = ge.i64 %i %len
+    cbr %eof1 @fail @fast_chk
+  block @fast_chk
+    %ch:i64 = mem.load.u8 %src %i
+    %is_end:bool = eq.i64 %ch %c34
+    cbr %is_end @fast_done(%i) @fast_chk_ctrl
+  block @fast_chk_ctrl
+    %is_ctrl:bool = lt.i64 %ch %c32
+    cbr %is_ctrl @fail @fast_chk_esc
+  block @fast_chk_esc
+    %is_esc:bool = eq.i64 %ch %c92
+    %ni:i64 = add.i64 %i %c1
+    cbr %is_esc @enter_slow(%i) @fast_loop(%ni)
+  block @fast_done(%end_pos:i64)
+    %out_p:i64 = add.i64 %src %start
+    %out_l:i64 = sub.i64 %end_pos %start
+    %next_p:i64 = add.i64 %end_pos %c1
+    field.store @JParser.pos %p %next_p
+    field.store @JStrOut.ptr %out %out_p
+    field.store @JStrOut.len %out %out_l
+    field.store @JStrOut.escaped %out %z
+    ret.bool %t
+  block @enter_slow(%esc_pos:i64)
+    call.void @bufio::dbuf_clear(%scratch)
+    %pfx_len:i64 = sub.i64 %esc_pos %start
+    %has_pfx:bool = gt.i64 %pfx_len %z
+    cbr %has_pfx @copy_pfx @slow_esc(%esc_pos)
+  block @copy_pfx
+    %pfx_ptr:i64 = add.i64 %src %start
+    %ok_pfx:bool = call @bufio::dbuf_push_bytes(%scratch, %pfx_ptr, %pfx_len)
+    cbr %ok_pfx @slow_esc(%esc_pos) @fail
+  block @slow_loop(%si:i64, %seg:i64)
+    %eof2:bool = ge.i64 %si %len
+    cbr %eof2 @fail @slow_chk
+  block @slow_chk
+    %sch:i64 = mem.load.u8 %src %si
+    %s_end:bool = eq.i64 %sch %c34
+    cbr %s_end @slow_done(%si, %seg) @slow_chk_ctrl
+  block @slow_chk_ctrl
+    %s_ctrl:bool = lt.i64 %sch %c32
+    cbr %s_ctrl @fail @slow_chk_esc
+  block @slow_chk_esc
+    %s_esc:bool = eq.i64 %sch %c92
+    %nsi:i64 = add.i64 %si %c1
+    cbr %s_esc @flush_then_esc(%si, %seg) @slow_loop(%nsi, %seg)
+  block @flush_then_esc(%ep:i64, %eseg:i64)
+    %flen:i64 = sub.i64 %ep %eseg
+    %has_fl:bool = gt.i64 %flen %z
+    cbr %has_fl @do_flush_esc @slow_esc(%ep)
+  block @do_flush_esc
+    %fptr:i64 = add.i64 %src %eseg
+    %ok_fl:bool = call @bufio::dbuf_push_bytes(%scratch, %fptr, %flen)
+    cbr %ok_fl @slow_esc(%ep) @fail
+  block @slow_esc(%bs_pos:i64)
+    %eidx:i64 = add.i64 %bs_pos %c1
+    %eof3:bool = ge.i64 %eidx %len
+    cbr %eof3 @fail @esc_dispatch
+  block @esc_dispatch
+    %ec:i64 = mem.load.u8 %src %eidx
+    %after1:i64 = add.i64 %eidx %c1
+    %is_eq:bool = eq.i64 %ec %c34
+    cbr %is_eq @push_esc_b(%c34, %after1) @e_chk_bs
+  block @e_chk_bs
+    %is_ebs:bool = eq.i64 %ec %c92
+    cbr %is_ebs @push_esc_b(%c92, %after1) @e_chk_sl
+  block @e_chk_sl
+    %is_esl:bool = eq.i64 %ec %c47
+    cbr %is_esl @push_esc_b(%c47, %after1) @e_chk_b
+  block @e_chk_b
+    %is_eb:bool = eq.i64 %ec %c98
+    cbr %is_eb @push_esc_b(%c8, %after1) @e_chk_f
+  block @e_chk_f
+    %is_ef:bool = eq.i64 %ec %c102
+    cbr %is_ef @push_esc_b(%c12, %after1) @e_chk_n
+  block @e_chk_n
+    %is_en:bool = eq.i64 %ec %c110
+    cbr %is_en @push_esc_b(%c10, %after1) @e_chk_r
+  block @e_chk_r
+    %is_er:bool = eq.i64 %ec %c114
+    cbr %is_er @push_esc_b(%c13, %after1) @e_chk_t
+  block @e_chk_t
+    %is_et:bool = eq.i64 %ec %c116
+    cbr %is_et @push_esc_b(%c9, %after1) @e_chk_u
+  block @push_esc_b(%out_b:i64, %cont_i:i64)
+    %ok_eb:bool = call @bufio::dbuf_push_u8(%scratch, %out_b)
+    cbr %ok_eb @slow_loop(%cont_i, %cont_i) @fail
+  block @e_chk_u
+    %is_eu:bool = eq.i64 %ec %c117
+    cbr %is_eu @parse_u @fail
+  block @parse_u
+    field.store @JParser.pos %p %after1
+    %ok_h1:bool = call @parse_hex4(%p, %cp1)
+    cbr %ok_h1 @chk_surr @fail
+  block @chk_surr
+    %u1:i64 = mem.load.i64 %cp1 %z
+    %ge_hi:bool = ge.i64 %u1 %hi_min
+    %le_hi:bool = le.i64 %u1 %hi_max
+    %is_hi:bool = and.bool %ge_hi %le_hi
+    cbr %is_hi @need_low_surr @chk_lone_low
+  block @need_low_surr
+    %p2:i64 = field.load @JParser.pos %p
+    %p2_need:i64 = add.i64 %p2 %c1
+    %p2_ok:bool = lt.i64 %p2_need %len
+    cbr %p2_ok @chk_low_pfx @fail
+  block @chk_low_pfx
+    %b_bs:i64 = mem.load.u8 %src %p2
+    %b_u:i64 = mem.load.u8 %src %p2_need
+    %ok_bs:bool = eq.i64 %b_bs %c92
+    %ok_u:bool = eq.i64 %b_u %c117
+    %ok_pfx2:bool = and.bool %ok_bs %ok_u
+    cbr %ok_pfx2 @parse_low_hex @fail
+  block @parse_low_hex
+    %p2_after:i64 = add.i64 %p2_need %c1
+    field.store @JParser.pos %p %p2_after
+    %ok_h2:bool = call @parse_hex4(%p, %cp2)
+    cbr %ok_h2 @chk_low_range @fail
+  block @chk_low_range
+    %u2:i64 = mem.load.i64 %cp2 %z
+    %ge_lo:bool = ge.i64 %u2 %lo_min
+    %le_lo:bool = le.i64 %u2 %lo_max
+    %is_lo:bool = and.bool %ge_lo %le_lo
+    cbr %is_lo @combine_surr @fail
+  block @combine_surr
+    %hi_off:i64 = sub.i64 %u1 %hi_min
+    %hi_sh:i64 = shl.i64 %hi_off %c10
+    %lo_off:i64 = sub.i64 %u2 %lo_min
+    %pair_sum:i64 = add.i64 %hi_sh %lo_off
+    %full_cp:i64 = add.i64 %pair_sum %c65536
+    br @emit_cp(%full_cp)
+  block @chk_lone_low
+    %ge_ll:bool = ge.i64 %u1 %lo_min
+    %le_ll:bool = le.i64 %u1 %lo_max
+    %is_ll:bool = and.bool %ge_ll %le_ll
+    cbr %is_ll @fail @emit_cp(%u1)
+  block @emit_cp(%codept:i64)
+    %ok_u8:bool = call @push_utf8(%scratch, %codept)
+    %next_after_u:i64 = field.load @JParser.pos %p
+    cbr %ok_u8 @slow_loop(%next_after_u, %next_after_u) @fail
+  block @slow_done(%s_end_pos:i64, %last_seg:i64)
+    %tail_len:i64 = sub.i64 %s_end_pos %last_seg
+    %has_tail:bool = gt.i64 %tail_len %z
+    cbr %has_tail @flush_tail @slow_finish(%s_end_pos)
+  block @flush_tail
+    %tptr:i64 = add.i64 %src %last_seg
+    %ok_tl:bool = call @bufio::dbuf_push_bytes(%scratch, %tptr, %tail_len)
+    cbr %ok_tl @slow_finish(%s_end_pos) @fail
+  block @slow_finish(%fend:i64)
+    %sp:i64 = field.load @bufio::DynBuf.ptr %scratch
+    %sl:i64 = field.load @bufio::DynBuf.len %scratch
+    %fnext:i64 = add.i64 %fend %c1
+    field.store @JParser.pos %p %fnext
+    field.store @JStrOut.ptr %out %sp
+    field.store @JStrOut.len %out %sl
+    field.store @JStrOut.escaped %out %c1
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+fn @parse_string(%p:i64) -> i64 eff[io]
+  block @entry
+    %out:i64 = stack.alloc.struct @JStrOut
+    %z:i64 = const.i64 0
+    %ok:bool = call @parse_string_raw(%p, %out)
+    cbr %ok @build @ret_null
+  block @build
+    %arena:i64 = field.load @JParser.arena %p
+    %sp:i64 = field.load @JStrOut.ptr %out
+    %sl:i64 = field.load @JStrOut.len %out
+    %jv:i64 = call @jval_str_len(%arena, %sp, %sl)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @parse_number(%p:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c43:i64 = const.i64 43
+    %c45:i64 = const.i64 45
+    %c46:i64 = const.i64 46
+    %c48:i64 = const.i64 48
+    %c49:i64 = const.i64 49
+    %c57:i64 = const.i64 57
+    %c69:i64 = const.i64 69
+    %c101:i64 = const.i64 101
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %start:i64 = field.load @JParser.pos %p
+    %eof0:bool = ge.i64 %start %len
+    cbr %eof0 @ret_null @chk_minus
+  block @chk_minus
+    %ch0:i64 = mem.load.u8 %src %start
+    %is_m:bool = eq.i64 %ch0 %c45
+    %i1:i64 = add.i64 %start %c1
+    %after_m:i64 = select.i64 %is_m %i1 %start
+    %eof1:bool = ge.i64 %after_m %len
+    cbr %eof1 @ret_null @chk_int_first
+  block @chk_int_first
+    %ci:i64 = mem.load.u8 %src %after_m
+    %is_zero:bool = eq.i64 %ci %c48
+    cbr %is_zero @after_zero @chk_nonzero
+  block @after_zero
+    %az:i64 = add.i64 %after_m %c1
+    br @chk_frac(%az)
+  block @chk_nonzero
+    %ge1:bool = ge.i64 %ci %c49
+    %le9:bool = le.i64 %ci %c57
+    %ok_nz:bool = and.bool %ge1 %le9
+    %i_nz:i64 = add.i64 %after_m %c1
+    cbr %ok_nz @int_loop(%i_nz) @ret_null
+  block @int_loop(%ii:i64)
+    %eof_i:bool = ge.i64 %ii %len
+    cbr %eof_i @done_num(%ii) @int_step
+  block @int_step
+    %cd:i64 = mem.load.u8 %src %ii
+    %is_d:bool = call @is_digit(%cd)
+    %nii:i64 = add.i64 %ii %c1
+    cbr %is_d @int_loop(%nii) @chk_frac(%ii)
+  block @chk_frac(%fi:i64)
+    %eof_f:bool = ge.i64 %fi %len
+    cbr %eof_f @done_num(%fi) @frac_dot
+  block @frac_dot
+    %cf:i64 = mem.load.u8 %src %fi
+    %is_dot:bool = eq.i64 %cf %c46
+    cbr %is_dot @frac_start @chk_exp(%fi)
+  block @frac_start
+    %fd1:i64 = add.i64 %fi %c1
+    %eof_fd:bool = ge.i64 %fd1 %len
+    cbr %eof_fd @ret_null @frac_first
+  block @frac_first
+    %cfd:i64 = mem.load.u8 %src %fd1
+    %is_fd:bool = call @is_digit(%cfd)
+    %fd2:i64 = add.i64 %fd1 %c1
+    cbr %is_fd @frac_loop(%fd2) @ret_null
+  block @frac_loop(%fl:i64)
+    %eof_fl:bool = ge.i64 %fl %len
+    cbr %eof_fl @done_num(%fl) @frac_step
+  block @frac_step
+    %cfl:i64 = mem.load.u8 %src %fl
+    %is_fld:bool = call @is_digit(%cfl)
+    %nfl:i64 = add.i64 %fl %c1
+    cbr %is_fld @frac_loop(%nfl) @chk_exp(%fl)
+  block @chk_exp(%ei:i64)
+    %eof_e:bool = ge.i64 %ei %len
+    cbr %eof_e @done_num(%ei) @exp_char
+  block @exp_char
+    %ce:i64 = mem.load.u8 %src %ei
+    %is_e:bool = eq.i64 %ce %c101
+    %is_E:bool = eq.i64 %ce %c69
+    %any_e:bool = or.bool %is_e %is_E
+    cbr %any_e @exp_sign @done_num(%ei)
+  block @exp_sign
+    %es1:i64 = add.i64 %ei %c1
+    %eof_es:bool = ge.i64 %es1 %len
+    cbr %eof_es @ret_null @chk_pm
+  block @chk_pm
+    %cs:i64 = mem.load.u8 %src %es1
+    %is_pl:bool = eq.i64 %cs %c43
+    %is_mn:bool = eq.i64 %cs %c45
+    %is_sg:bool = or.bool %is_pl %is_mn
+    %es2:i64 = add.i64 %es1 %c1
+    %ed_pos:i64 = select.i64 %is_sg %es2 %es1
+    %eof_ed:bool = ge.i64 %ed_pos %len
+    cbr %eof_ed @ret_null @exp_first
+  block @exp_first
+    %ced:i64 = mem.load.u8 %src %ed_pos
+    %is_ed:bool = call @is_digit(%ced)
+    %ed2:i64 = add.i64 %ed_pos %c1
+    cbr %is_ed @exp_loop(%ed2) @ret_null
+  block @exp_loop(%el:i64)
+    %eof_el:bool = ge.i64 %el %len
+    cbr %eof_el @done_num(%el) @exp_step
+  block @exp_step
+    %cel:i64 = mem.load.u8 %src %el
+    %is_eld:bool = call @is_digit(%cel)
+    %nel:i64 = add.i64 %el %c1
+    cbr %is_eld @exp_loop(%nel) @done_num(%el)
+  block @done_num(%end_pos:i64)
+    %arena:i64 = field.load @JParser.arena %p
+    %nptr_src:i64 = add.i64 %src %start
+    %nlen:i64 = sub.i64 %end_pos %start
+    %dup:i64 = call @arena_dup_nul(%arena, %nptr_src, %nlen)
+    %d_n:bool = eq.i64 %dup %z
+    cbr %d_n @ret_null @mk_num
+  block @mk_num
+    field.store @JParser.pos %p %end_pos
+    %jv:i64 = call @alloc_jval(%arena, %c2, %dup, %nlen, %z)
+    ret.i64 %jv
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @match_lit(%p:i64, %lit_ptr:i64, %lit_len:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos:i64 = field.load @JParser.pos %p
+    %end_p:i64 = add.i64 %pos %lit_len
+    %no_room:bool = gt.i64 %end_p %len
+    cbr %no_room @fail @cmp
+  block @cmp
+    %sp:i64 = add.i64 %src %pos
+    %rc:i64 = call @sys::c_memcmp(%sp, %lit_ptr, %lit_len)
+    %eq_l:bool = eq.i64 %rc %z
+    cbr %eq_l @ok @fail
+  block @ok
+    field.store @JParser.pos %p %end_p
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+fn @parse_array(%p:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c44:i64 = const.i64 44
+    %c93:i64 = const.i64 93
+    %max_depth:i64 = const.i64 256
+    %depth:i64 = field.load @JParser.depth %p
+    %ndepth:i64 = add.i64 %depth %c1
+    %too_deep:bool = gt.i64 %ndepth %max_depth
+    cbr %too_deep @ret_null @enter
+  block @enter
+    field.store @JParser.depth %p %ndepth
+    %arena:i64 = field.load @JParser.arena %p
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos0:i64 = field.load @JParser.pos %p
+    %after_open:i64 = add.i64 %pos0 %c1
+    field.store @JParser.pos %p %after_open
+    %arr:i64 = call @jval_array(%arena)
+    %a_n:bool = eq.i64 %arr %z
+    cbr %a_n @fail_restore @chk_empty
+  block @chk_empty
+    call.void @skip_ws(%p)
+    %pe:i64 = field.load @JParser.pos %p
+    %eof_e:bool = ge.i64 %pe %len
+    cbr %eof_e @fail_restore @chk_close0
+  block @chk_close0
+    %ce:i64 = mem.load.u8 %src %pe
+    %is_c0:bool = eq.i64 %ce %c93
+    cbr %is_c0 @close_ok(%pe) @elem_loop
+  block @elem_loop
+    %elem:i64 = call @parse_value(%p)
+    %el_n:bool = eq.i64 %elem %z
+    cbr %el_n @fail_restore @push_elem
+  block @push_elem
+    %ok_p:bool = call @jarr_push(%arena, %arr, %elem)
+    cbr %ok_p @after_elem @fail_restore
+  block @after_elem
+    call.void @skip_ws(%p)
+    %pa:i64 = field.load @JParser.pos %p
+    %eof_a:bool = ge.i64 %pa %len
+    cbr %eof_a @fail_restore @chk_sep
+  block @chk_sep
+    %ca:i64 = mem.load.u8 %src %pa
+    %is_comma:bool = eq.i64 %ca %c44
+    cbr %is_comma @consume_comma @chk_close
+  block @consume_comma
+    %p_next:i64 = add.i64 %pa %c1
+    field.store @JParser.pos %p %p_next
+    call.void @skip_ws(%p)
+    br @elem_loop
+  block @chk_close
+    %is_c:bool = eq.i64 %ca %c93
+    cbr %is_c @close_ok(%pa) @fail_restore
+  block @close_ok(%cp:i64)
+    %after_c:i64 = add.i64 %cp %c1
+    field.store @JParser.pos %p %after_c
+    field.store @JParser.depth %p %depth
+    ret.i64 %arr
+  block @fail_restore
+    field.store @JParser.depth %p %depth
+    br @ret_null
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @parse_object(%p:i64) -> i64 eff[io]
+  block @entry
+    %kout:i64 = stack.alloc.struct @JStrOut
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c44:i64 = const.i64 44
+    %c58:i64 = const.i64 58
+    %c125:i64 = const.i64 125
+    %max_depth:i64 = const.i64 256
+    %depth:i64 = field.load @JParser.depth %p
+    %ndepth:i64 = add.i64 %depth %c1
+    %too_deep:bool = gt.i64 %ndepth %max_depth
+    cbr %too_deep @ret_null @enter
+  block @enter
+    field.store @JParser.depth %p %ndepth
+    %arena:i64 = field.load @JParser.arena %p
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos0:i64 = field.load @JParser.pos %p
+    %after_open:i64 = add.i64 %pos0 %c1
+    field.store @JParser.pos %p %after_open
+    %obj:i64 = call @jval_object(%arena)
+    %o_n:bool = eq.i64 %obj %z
+    cbr %o_n @fail_restore @chk_empty
+  block @chk_empty
+    call.void @skip_ws(%p)
+    %pe:i64 = field.load @JParser.pos %p
+    %eof_e:bool = ge.i64 %pe %len
+    cbr %eof_e @fail_restore @chk_close0
+  block @chk_close0
+    %ce:i64 = mem.load.u8 %src %pe
+    %is_c0:bool = eq.i64 %ce %c125
+    cbr %is_c0 @close_ok(%pe) @pair_loop
+  block @pair_loop
+    call.void @skip_ws(%p)
+    %ok_k:bool = call @parse_string_raw(%p, %kout)
+    cbr %ok_k @save_key @fail_restore
+  block @save_key
+    %kp0:i64 = field.load @JStrOut.ptr %kout
+    %kl:i64 = field.load @JStrOut.len %kout
+    %kesc:i64 = field.load @JStrOut.escaped %kout
+    %was_esc:bool = ne.i64 %kesc %z
+    cbr %was_esc @dup_esc_key @after_key(%kp0)
+  block @dup_esc_key
+    %kp_dup:i64 = call @arena_dup_nul(%arena, %kp0, %kl)
+    %kd_n:bool = eq.i64 %kp_dup %z
+    cbr %kd_n @fail_restore @after_key(%kp_dup)
+  block @after_key(%kp:i64)
+    call.void @skip_ws(%p)
+    %pc:i64 = field.load @JParser.pos %p
+    %eof_c:bool = ge.i64 %pc %len
+    cbr %eof_c @fail_restore @chk_colon
+  block @chk_colon
+    %cc:i64 = mem.load.u8 %src %pc
+    %is_col:bool = eq.i64 %cc %c58
+    cbr %is_col @parse_val @fail_restore
+  block @parse_val
+    %p_val:i64 = add.i64 %pc %c1
+    field.store @JParser.pos %p %p_val
+    %val:i64 = call @parse_value(%p)
+    %v_n:bool = eq.i64 %val %z
+    cbr %v_n @fail_restore @set_pair
+  block @set_pair
+    %ok_s:bool = call @jobj_set_len(%arena, %obj, %kp, %kl, %val)
+    cbr %ok_s @after_pair @fail_restore
+  block @after_pair
+    call.void @skip_ws(%p)
+    %pa:i64 = field.load @JParser.pos %p
+    %eof_a:bool = ge.i64 %pa %len
+    cbr %eof_a @fail_restore @chk_sep
+  block @chk_sep
+    %ca:i64 = mem.load.u8 %src %pa
+    %is_comma:bool = eq.i64 %ca %c44
+    cbr %is_comma @consume_comma @chk_close
+  block @consume_comma
+    %p_next:i64 = add.i64 %pa %c1
+    field.store @JParser.pos %p %p_next
+    br @pair_loop
+  block @chk_close
+    %is_c:bool = eq.i64 %ca %c125
+    cbr %is_c @close_ok(%pa) @fail_restore
+  block @close_ok(%cp:i64)
+    %after_c:i64 = add.i64 %cp %c1
+    field.store @JParser.pos %p %after_c
+    field.store @JParser.depth %p %depth
+    ret.i64 %obj
+  block @fail_restore
+    field.store @JParser.depth %p %depth
+    br @ret_null
+  block @ret_null
+    ret.i64 %z
+end
+
+fn @parse_value(%p:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c34:i64 = const.i64 34
+    %c45:i64 = const.i64 45
+    %c91:i64 = const.i64 91
+    %c102:i64 = const.i64 102
+    %c110:i64 = const.i64 110
+    %c116:i64 = const.i64 116
+    %c123:i64 = const.i64 123
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    call.void @skip_ws(%p)
+    %arena:i64 = field.load @JParser.arena %p
+    %src:i64 = field.load @JParser.src %p
+    %len:i64 = field.load @JParser.len %p
+    %pos:i64 = field.load @JParser.pos %p
+    %eof:bool = ge.i64 %pos %len
+    cbr %eof @ret_null @dispatch
+  block @dispatch
+    %ch:i64 = mem.load.u8 %src %pos
+    %is_q:bool = eq.i64 %ch %c34
+    cbr %is_q @do_str @chk_obj
+  block @do_str
+    %sv:i64 = call @parse_string(%p)
+    ret.i64 %sv
+  block @chk_obj
+    %is_obj:bool = eq.i64 %ch %c123
+    cbr %is_obj @do_obj @chk_arr
+  block @do_obj
+    %ov:i64 = call @parse_object(%p)
+    ret.i64 %ov
+  block @chk_arr
+    %is_arr:bool = eq.i64 %ch %c91
+    cbr %is_arr @do_arr @chk_true
+  block @do_arr
+    %av:i64 = call @parse_array(%p)
+    ret.i64 %av
+  block @chk_true
+    %is_t:bool = eq.i64 %ch %c116
+    cbr %is_t @do_true @chk_false
+  block @do_true
+    %tp:i64 = str.ptr @s_true
+    %tl:i64 = str.len @s_true
+    %ok_t:bool = call @match_lit(%p, %tp, %tl)
+    cbr %ok_t @mk_true @ret_null
+  block @mk_true
+    %tv:i64 = call @jval_bool(%arena, %t)
+    ret.i64 %tv
+  block @chk_false
+    %is_f:bool = eq.i64 %ch %c102
+    cbr %is_f @do_false @chk_null
+  block @do_false
+    %fp:i64 = str.ptr @s_false
+    %fl:i64 = str.len @s_false
+    %ok_f:bool = call @match_lit(%p, %fp, %fl)
+    cbr %ok_f @mk_false @ret_null
+  block @mk_false
+    %fv:i64 = call @jval_bool(%arena, %f)
+    ret.i64 %fv
+  block @chk_null
+    %is_nu:bool = eq.i64 %ch %c110
+    cbr %is_nu @do_null @chk_num
+  block @do_null
+    %np:i64 = str.ptr @s_null
+    %nl:i64 = str.len @s_null
+    %ok_n:bool = call @match_lit(%p, %np, %nl)
+    cbr %ok_n @mk_null @ret_null
+  block @mk_null
+    %nv:i64 = call @jval_null(%arena)
+    ret.i64 %nv
+  block @chk_num
+    %is_m:bool = eq.i64 %ch %c45
+    %is_d:bool = call @is_digit(%ch)
+    %is_num:bool = or.bool %is_m %is_d
+    cbr %is_num @do_num @ret_null
+  block @do_num
+    %numv:i64 = call @parse_number(%p)
+    ret.i64 %numv
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @json_parse(%a:i64, %ptr:i64, %len:i64) -> i64 eff[io]
+  block @entry
+    %parser:i64 = stack.alloc.struct @JParser
+    %scratch:i64 = stack.alloc.struct @bufio::DynBuf
+    %z:i64 = const.i64 0
+    %a_n:bool = eq.i64 %a %z
+    %p_n:bool = eq.i64 %ptr %z
+    %empty:bool = le.i64 %len %z
+    %b0:bool = or.bool %a_n %p_n
+    %b1:bool = or.bool %b0 %empty
+    cbr %b1 @ret_null @init
+  block @init
+    field.store @bufio::DynBuf.ptr %scratch %z
+    field.store @bufio::DynBuf.len %scratch %z
+    field.store @bufio::DynBuf.cap %scratch %z
+    field.store @JParser.arena %parser %a
+    field.store @JParser.src %parser %ptr
+    field.store @JParser.len %parser %len
+    field.store @JParser.pos %parser %z
+    field.store @JParser.depth %parser %z
+    field.store @JParser.scratch %parser %scratch
+    %val:i64 = call @parse_value(%parser)
+    %v_n:bool = eq.i64 %val %z
+    cbr %v_n @cleanup(%z) @chk_trailing
+  block @chk_trailing
+    call.void @skip_ws(%parser)
+    %end_pos:i64 = field.load @JParser.pos %parser
+    %at_end:bool = eq.i64 %end_pos %len
+    %res:i64 = select.i64 %at_end %val %z
+    br @cleanup(%res)
+  block @cleanup(%out:i64)
+    call.void @bufio::dbuf_free(%scratch)
+    ret.i64 %out
+  block @ret_null
+    ret.i64 %z
+end
+
+# ---------------------------------------------------------------------------
+# Fast Serializer (compact & 2-space pretty)
+# ---------------------------------------------------------------------------
+
+fn @write_indent(%dbuf:i64, %depth:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c2:i64 = const.i64 2
+    %c32:i64 = const.i64 32
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %sp_p:i64 = str.ptr @s_spaces32
+    %total:i64 = mul.i64 %depth %c2
+    br @loop(%total)
+  block @loop(%rem:i64)
+    %done:bool = le.i64 %rem %z
+    cbr %done @ok @chunk
+  block @chunk
+    %gt32:bool = gt.i64 %rem %c32
+    %n:i64 = select.i64 %gt32 %c32 %rem
+    %ok_w:bool = call @bufio::dbuf_push_bytes(%dbuf, %sp_p, %n)
+    %nrem:i64 = sub.i64 %rem %n
+    cbr %ok_w @loop(%nrem) @fail
+  block @ok
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+fn @write_json_str(%ptr:i64, %len:i64, %dbuf:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c8:i64 = const.i64 8
+    %c9:i64 = const.i64 9
+    %c10:i64 = const.i64 10
+    %c12:i64 = const.i64 12
+    %c13:i64 = const.i64 13
+    %c15:i64 = const.i64 15
+    %c32:i64 = const.i64 32
+    %c34:i64 = const.i64 34
+    %c92:i64 = const.i64 92
+    %f:bool = const.bool false
+    %ok_q0:bool = call @bufio::dbuf_push_u8(%dbuf, %c34)
+    cbr %ok_q0 @scan_loop(%z, %z) @fail
+  block @scan_loop(%i:i64, %seg:i64)
+    %done:bool = ge.i64 %i %len
+    cbr %done @flush_end(%seg) @chk_byte
+  block @chk_byte
+    %b:i64 = mem.load.u8 %ptr %i
+    %is_ctrl:bool = lt.i64 %b %c32
+    %is_q:bool = eq.i64 %b %c34
+    %is_bs:bool = eq.i64 %b %c92
+    %e0:bool = or.bool %is_ctrl %is_q
+    %need_esc:bool = or.bool %e0 %is_bs
+    %ni:i64 = add.i64 %i %c1
+    cbr %need_esc @flush_then_esc(%i, %seg, %b) @scan_loop(%ni, %seg)
+  block @flush_then_esc(%ep:i64, %eseg:i64, %eb:i64)
+    %flen:i64 = sub.i64 %ep %eseg
+    %has_fl:bool = gt.i64 %flen %z
+    cbr %has_fl @do_flush @emit_esc(%ep, %eb)
+  block @do_flush
+    %fptr:i64 = add.i64 %ptr %eseg
+    %ok_fl:bool = call @bufio::dbuf_push_bytes(%dbuf, %fptr, %flen)
+    cbr %ok_fl @emit_esc(%ep, %eb) @fail
+  block @emit_esc(%ei:i64, %ch:i64)
+    %next_i:i64 = add.i64 %ei %c1
+    %eq_q:bool = eq.i64 %ch %c34
+    cbr %eq_q @w_quot(%next_i) @chk_bs
+  block @w_quot(%n1:i64)
+    %p1:i64 = str.ptr @s_esc_quot
+    %l1:i64 = str.len @s_esc_quot
+    %o1:bool = call @bufio::dbuf_push_bytes(%dbuf, %p1, %l1)
+    cbr %o1 @scan_loop(%n1, %n1) @fail
+  block @chk_bs
+    %eq_bs:bool = eq.i64 %ch %c92
+    cbr %eq_bs @w_bs(%next_i) @chk_b
+  block @w_bs(%n2:i64)
+    %p2:i64 = str.ptr @s_esc_bs
+    %l2:i64 = str.len @s_esc_bs
+    %o2:bool = call @bufio::dbuf_push_bytes(%dbuf, %p2, %l2)
+    cbr %o2 @scan_loop(%n2, %n2) @fail
+  block @chk_b
+    %eq_b:bool = eq.i64 %ch %c8
+    cbr %eq_b @w_b(%next_i) @chk_f
+  block @w_b(%n3:i64)
+    %p3:i64 = str.ptr @s_esc_b
+    %l3:i64 = str.len @s_esc_b
+    %o3:bool = call @bufio::dbuf_push_bytes(%dbuf, %p3, %l3)
+    cbr %o3 @scan_loop(%n3, %n3) @fail
+  block @chk_f
+    %eq_f:bool = eq.i64 %ch %c12
+    cbr %eq_f @w_f(%next_i) @chk_n
+  block @w_f(%n4:i64)
+    %p4:i64 = str.ptr @s_esc_f
+    %l4:i64 = str.len @s_esc_f
+    %o4:bool = call @bufio::dbuf_push_bytes(%dbuf, %p4, %l4)
+    cbr %o4 @scan_loop(%n4, %n4) @fail
+  block @chk_n
+    %eq_n:bool = eq.i64 %ch %c10
+    cbr %eq_n @w_n(%next_i) @chk_r
+  block @w_n(%n5:i64)
+    %p5:i64 = str.ptr @s_esc_n
+    %l5:i64 = str.len @s_esc_n
+    %o5:bool = call @bufio::dbuf_push_bytes(%dbuf, %p5, %l5)
+    cbr %o5 @scan_loop(%n5, %n5) @fail
+  block @chk_r
+    %eq_r:bool = eq.i64 %ch %c13
+    cbr %eq_r @w_r(%next_i) @chk_t
+  block @w_r(%n6:i64)
+    %p6:i64 = str.ptr @s_esc_r
+    %l6:i64 = str.len @s_esc_r
+    %o6:bool = call @bufio::dbuf_push_bytes(%dbuf, %p6, %l6)
+    cbr %o6 @scan_loop(%n6, %n6) @fail
+  block @chk_t
+    %eq_t:bool = eq.i64 %ch %c9
+    cbr %eq_t @w_t(%next_i) @w_ctrl(%next_i, %ch)
+  block @w_t(%n7:i64)
+    %p7:i64 = str.ptr @s_esc_t
+    %l7:i64 = str.len @s_esc_t
+    %o7:bool = call @bufio::dbuf_push_bytes(%dbuf, %p7, %l7)
+    cbr %o7 @scan_loop(%n7, %n7) @fail
+  block @w_ctrl(%n8:i64, %cb:i64)
+    %pu:i64 = str.ptr @s_esc_u00
+    %lu:i64 = str.len @s_esc_u00
+    %ou:bool = call @bufio::dbuf_push_bytes(%dbuf, %pu, %lu)
+    cbr %ou @w_ctrl_h1(%n8, %cb) @fail
+  block @w_ctrl_h1(%n9:i64, %cb2:i64)
+    %hex_p:i64 = str.ptr @s_hex_lo
+    %hi_n:i64 = ushr.i64 %cb2 %c4
+    %lo_n:i64 = and.i64 %cb2 %c15
+    %hc1:i64 = mem.load.u8 %hex_p %hi_n
+    %hc2:i64 = mem.load.u8 %hex_p %lo_n
+    %oh1:bool = call @bufio::dbuf_push_u8(%dbuf, %hc1)
+    cbr %oh1 @w_ctrl_h2(%n9, %hc2) @fail
+  block @w_ctrl_h2(%n10:i64, %hch2:i64)
+    %oh2:bool = call @bufio::dbuf_push_u8(%dbuf, %hch2)
+    cbr %oh2 @scan_loop(%n10, %n10) @fail
+  block @flush_end(%last_seg:i64)
+    %tlen:i64 = sub.i64 %len %last_seg
+    %has_t:bool = gt.i64 %tlen %z
+    cbr %has_t @do_flush_end @close_q
+  block @do_flush_end
+    %tptr:i64 = add.i64 %ptr %last_seg
+    %ok_t:bool = call @bufio::dbuf_push_bytes(%dbuf, %tptr, %tlen)
+    cbr %ok_t @close_q @fail
+  block @close_q
+    %ok_q1:bool = call @bufio::dbuf_push_u8(%dbuf, %c34)
+    ret.bool %ok_q1
+  block @fail
+    ret.bool %f
+end
+
+fn @write_val(%val:i64, %dbuf:i64, %pretty:bool, %depth:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c3:i64 = const.i64 3
+    %c4:i64 = const.i64 4
+    %c5:i64 = const.i64 5
+    %c6:i64 = const.i64 6
+    %c10:i64 = const.i64 10
+    %c44:i64 = const.i64 44
+    %c58:i64 = const.i64 58
+    %c91:i64 = const.i64 91
+    %c93:i64 = const.i64 93
+    %c123:i64 = const.i64 123
+    %c125:i64 = const.i64 125
+    %f:bool = const.bool false
+    %is_n:bool = eq.i64 %val %z
+    cbr %is_n @w_null @load_tag
+  block @load_tag
+    %tag:i64 = field.load @JVal.tag %val
+    %is_t0:bool = eq.i64 %tag %z
+    cbr %is_t0 @w_null @chk_t1
+  block @w_null
+    %pn:i64 = str.ptr @s_null
+    %ln:i64 = str.len @s_null
+    %on:bool = call @bufio::dbuf_push_bytes(%dbuf, %pn, %ln)
+    ret.bool %on
+  block @chk_t1
+    %is_t1:bool = eq.i64 %tag %c1
+    cbr %is_t1 @w_bool @chk_t2
+  block @w_bool
+    %bv:i64 = field.load @JVal.a %val
+    %is_true:bool = ne.i64 %bv %z
+    cbr %is_true @w_true @w_false
+  block @w_true
+    %pt:i64 = str.ptr @s_true
+    %lt:i64 = str.len @s_true
+    %ot:bool = call @bufio::dbuf_push_bytes(%dbuf, %pt, %lt)
+    ret.bool %ot
+  block @w_false
+    %pf:i64 = str.ptr @s_false
+    %lf:i64 = str.len @s_false
+    %of:bool = call @bufio::dbuf_push_bytes(%dbuf, %pf, %lf)
+    ret.bool %of
+  block @chk_t2
+    %is_t2:bool = eq.i64 %tag %c2
+    %is_t6:bool = eq.i64 %tag %c6
+    %is_raw:bool = or.bool %is_t2 %is_t6
+    cbr %is_raw @w_raw @chk_t3
+  block @w_raw
+    %rp:i64 = field.load @JVal.a %val
+    %rl:i64 = field.load @JVal.b %val
+    %oraw:bool = call @bufio::dbuf_push_bytes(%dbuf, %rp, %rl)
+    ret.bool %oraw
+  block @chk_t3
+    %is_t3:bool = eq.i64 %tag %c3
+    cbr %is_t3 @w_str @chk_t4
+  block @w_str
+    %sp:i64 = field.load @JVal.a %val
+    %sl:i64 = field.load @JVal.b %val
+    %os:bool = call @write_json_str(%sp, %sl, %dbuf)
+    ret.bool %os
+  block @chk_t4
+    %is_t4:bool = eq.i64 %tag %c4
+    cbr %is_t4 @w_arr @chk_t5
+  block @w_arr
+    %acnt:i64 = field.load @JVal.b %val
+    %aempty:bool = eq.i64 %acnt %z
+    cbr %aempty @w_arr_empty @w_arr_open
+  block @w_arr_empty
+    %pea:i64 = str.ptr @s_empty_arr
+    %lea:i64 = str.len @s_empty_arr
+    %oea:bool = call @bufio::dbuf_push_bytes(%dbuf, %pea, %lea)
+    ret.bool %oea
+  block @w_arr_open
+    %oa0:bool = call @bufio::dbuf_push_u8(%dbuf, %c91)
+    cbr %oa0 @w_arr_nl @fail
+  block @w_arr_nl
+    %ndepth_a:i64 = add.i64 %depth %c1
+    %ahead:i64 = field.load @JVal.a %val
+    cbr %pretty @w_arr_open_nl @w_arr_loop(%ahead, %c1)
+  block @w_arr_open_nl
+    %oan:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %oan @w_arr_loop(%ahead, %c1) @fail
+  block @w_arr_loop(%ait:i64, %afirst:i64)
+    %a_done:bool = eq.i64 %ait %z
+    cbr %a_done @w_arr_close @w_arr_sep
+  block @w_arr_sep
+    %is_af:bool = ne.i64 %afirst %z
+    cbr %is_af @w_arr_indent @w_arr_comma
+  block @w_arr_comma
+    %oac:bool = call @bufio::dbuf_push_u8(%dbuf, %c44)
+    cbr %oac @w_arr_comma_nl @fail
+  block @w_arr_comma_nl
+    cbr %pretty @w_arr_cnl_do @w_arr_indent
+  block @w_arr_cnl_do
+    %oacn:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %oacn @w_arr_indent @fail
+  block @w_arr_indent
+    cbr %pretty @w_arr_ind_do @w_arr_elem
+  block @w_arr_ind_do
+    %oai:bool = call @write_indent(%dbuf, %ndepth_a)
+    cbr %oai @w_arr_elem @fail
+  block @w_arr_elem
+    %av:i64 = field.load @JItem.val %ait
+    %oae:bool = call @write_val(%av, %dbuf, %pretty, %ndepth_a)
+    %anxt:i64 = field.load @JItem.next %ait
+    cbr %oae @w_arr_loop(%anxt, %z) @fail
+  block @w_arr_close
+    cbr %pretty @w_arr_end_nl @w_arr_rb
+  block @w_arr_end_nl
+    %oaen:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %oaen @w_arr_end_ind @fail
+  block @w_arr_end_ind
+    %oaei:bool = call @write_indent(%dbuf, %depth)
+    cbr %oaei @w_arr_rb @fail
+  block @w_arr_rb
+    %oarb:bool = call @bufio::dbuf_push_u8(%dbuf, %c93)
+    ret.bool %oarb
+  block @chk_t5
+    %is_t5:bool = eq.i64 %tag %c5
+    cbr %is_t5 @w_obj @fail
+  block @w_obj
+    %ocnt:i64 = field.load @JVal.b %val
+    %oempty:bool = eq.i64 %ocnt %z
+    cbr %oempty @w_obj_empty @w_obj_open
+  block @w_obj_empty
+    %peo:i64 = str.ptr @s_empty_obj
+    %leo:i64 = str.len @s_empty_obj
+    %oeo:bool = call @bufio::dbuf_push_bytes(%dbuf, %peo, %leo)
+    ret.bool %oeo
+  block @w_obj_open
+    %oo0:bool = call @bufio::dbuf_push_u8(%dbuf, %c123)
+    cbr %oo0 @w_obj_nl @fail
+  block @w_obj_nl
+    %ndepth_o:i64 = add.i64 %depth %c1
+    %ohead:i64 = field.load @JVal.a %val
+    cbr %pretty @w_obj_open_nl @w_obj_loop(%ohead, %c1)
+  block @w_obj_open_nl
+    %oon:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %oon @w_obj_loop(%ohead, %c1) @fail
+  block @w_obj_loop(%oent:i64, %ofirst:i64)
+    %o_done:bool = eq.i64 %oent %z
+    cbr %o_done @w_obj_close @w_obj_sep
+  block @w_obj_sep
+    %is_of:bool = ne.i64 %ofirst %z
+    cbr %is_of @w_obj_indent @w_obj_comma
+  block @w_obj_comma
+    %ooc:bool = call @bufio::dbuf_push_u8(%dbuf, %c44)
+    cbr %ooc @w_obj_comma_nl @fail
+  block @w_obj_comma_nl
+    cbr %pretty @w_obj_cnl_do @w_obj_indent
+  block @w_obj_cnl_do
+    %oocn:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %oocn @w_obj_indent @fail
+  block @w_obj_indent
+    cbr %pretty @w_obj_ind_do @w_obj_key
+  block @w_obj_ind_do
+    %ooi:bool = call @write_indent(%dbuf, %ndepth_o)
+    cbr %ooi @w_obj_key @fail
+  block @w_obj_key
+    %kp:i64 = field.load @JEntry.key_ptr %oent
+    %kl:i64 = field.load @JEntry.key_len %oent
+    %ook:bool = call @write_json_str(%kp, %kl, %dbuf)
+    cbr %ook @w_obj_col @fail
+  block @w_obj_col
+    cbr %pretty @w_obj_col_p @w_obj_col_c
+  block @w_obj_col_p
+    %pcs:i64 = str.ptr @s_colon_sp
+    %lcs:i64 = str.len @s_colon_sp
+    %ocp:bool = call @bufio::dbuf_push_bytes(%dbuf, %pcs, %lcs)
+    cbr %ocp @w_obj_val @fail
+  block @w_obj_col_c
+    %occ:bool = call @bufio::dbuf_push_u8(%dbuf, %c58)
+    cbr %occ @w_obj_val @fail
+  block @w_obj_val
+    %ov:i64 = field.load @JEntry.val %oent
+    %oov:bool = call @write_val(%ov, %dbuf, %pretty, %ndepth_o)
+    %onxt:i64 = field.load @JEntry.next %oent
+    cbr %oov @w_obj_loop(%onxt, %z) @fail
+  block @w_obj_close
+    cbr %pretty @w_obj_end_nl @w_obj_rb
+  block @w_obj_end_nl
+    %ooen:bool = call @bufio::dbuf_push_u8(%dbuf, %c10)
+    cbr %ooen @w_obj_end_ind @fail
+  block @w_obj_end_ind
+    %ooei:bool = call @write_indent(%dbuf, %depth)
+    cbr %ooei @w_obj_rb @fail
+  block @w_obj_rb
+    %oorb:bool = call @bufio::dbuf_push_u8(%dbuf, %c125)
+    ret.bool %oorb
+  block @fail
+    ret.bool %f
+end
+
+pub fn @json_write_compact(%val:i64, %dbuf:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %db_n:bool = eq.i64 %dbuf %z
+    cbr %db_n @fail @run
+  block @run
+    %ok:bool = call @write_val(%val, %dbuf, %f, %z)
+    cbr %ok @term @fail
+  block @term
+    %ok_t:bool = call @bufio::dbuf_terminate_nul(%dbuf)
+    ret.bool %ok_t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @json_write_pretty(%val:i64, %dbuf:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %db_n:bool = eq.i64 %dbuf %z
+    cbr %db_n @fail @run
+  block @run
+    %ok:bool = call @write_val(%val, %dbuf, %t, %z)
+    cbr %ok @term @fail
+  block @term
+    %ok_t:bool = call @bufio::dbuf_terminate_nul(%dbuf)
+    ret.bool %ok_t
+  block @fail
+    ret.bool %f
+end

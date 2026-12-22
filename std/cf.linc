@@ -27,3 +27,4 @@ pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreF
 pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFDataGetLength(%data:i64) -> i64 as "_CFDataGetLength"
 pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFDataGetBytePtr(%data:i64) -> i64 as "_CFDataGetBytePtr"
 pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFDataCreate(%alloc:i64, %bytes:i64, %len:i64) -> i64 as "_CFDataCreate"
+pub extern "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation" fn @CFURLCreateFromFileSystemRepresentation(%alloc:i64, %buf:i64, %len:i64, %is_dir:bool) -> i64 as "_CFURLCreateFromFileSystemRepresentation"

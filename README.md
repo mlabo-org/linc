@@ -57,10 +57,10 @@ Running `./bin/linc check examples/bad_contract.linc --json` immediately exits n
 
 - **Compiler (`src/`, ~39k LOC pure Rust, 0 external crates)**:
   `ir/` (flat SSA IR & JSON diagnostics), `frontend/` (parser, idempotent `canon`, aliased `import ... as ...`, `pub` visibility, bijective symbol mangling, opt-in `.linc-cache/`), `sema/` (SSA dominance/type/effect checker, C-ABI struct layout, Darwin ARM64 ABI planner), `opt/` (inlining, folding, DSE, store-to-load forwarding, LICM, loop rotation, if-conversion, NEON pair hoisting), `vm/` (deterministic reference interpreter + contract fuzzer), `arm64/` (linear-scan GPR + unified FP/NEON register allocator, ISel, LSE atomics, `__TEXT` `--debug-checks` backtrace walker), `macho/` (`MH_EXECUTE` & `MH_DYLIB` emitter), `project.rs` (`linc.toml`), and `bundle.rs` (`.app` packager + TN2206 inside-out `codesign -s -`).
-- **21 Tiered Standard Library Modules (`std/*.linc`)**:
+- **21 Tiered Standard Library Modules (`std/*.linc`)** (inspect all public exports anytime via `linc std-index [module] [--json]`):
   - **Tier 0 (Pure / VM-verifiable)**: `result`, `mem`, `str`
-  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys`, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys` (including `open`/`flock`/`ftruncate`/`clock_gettime`), `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg` (including ImageIO, `CGBitmapContext`, drawing & rounded-rect `CGPath`), `appkit` (including `NSWindow`, `NSMenu`, `NSStatusBar`, `NSTimer`, `NSScreen`, `NSEvent`, `NSRunningApplication`), `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
 - **Showcase Applications (`examples/apps/`)**:
   - `linc_v1_showcase` — Multi-module packaged macOS `.app` with AppKit `NSWindow`, `NSMenu`, and resizable Retina `CAMetalLayer`.
   - `linc_cockpit` — Hybrid `WKWebView` (JA/EN + Light/Dark UI) + live hot-swapped pure-`linc` `.dylib` plugins staged inside `Contents/Frameworks/` via `@rpath`.
@@ -83,11 +83,17 @@ All windows below are native Apple Silicon macOS binaries emitted directly by `l
 |---|---|
 | ![LincLiveStudio live 4-core raytracer](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 
-### Out-of-Tree Prototype Built with `linc`
+### Out-of-Tree Prototypes & Tools Built with `linc`
 
-![LincBrowser out-of-tree prototype](docs/linc-browser.png)
+| `LincBrowser` (`std/appkit` + `std/webkit` browser prototype) | Floating Desktop Companion (`~90 KiB` pure-`linc` app + `~52 KiB` hook) |
+|---|---|
+| ![LincBrowser out-of-tree prototype](docs/linc-browser.png) | ![Pure-linc floating desktop companion with thinking badge and speech bubble](docs/linc-desktop-pet.jpg) |
 
-> *Note*: `LincBrowser` above is an **out-of-tree prototype** built with `linc` (`std/appkit` + `std/webkit`); its source code is not included under `examples/apps/` in this repository.
+> *Notes*: The applications below were built with `linc` in the author's environment and live in separate out-of-tree repositories (their source code is not included under `examples/apps/`):
+> - **`LincBrowser`** (left): Native macOS browser prototype built with `std/appkit` + `std/webkit`.
+> - **Floating Desktop Companion & Agent Lifecycle Hook** (right): Zero-dependency macOS menu-bar transparent floating desktop pet (`~90 KiB` native binary using `std/appkit` `NSStatusBar`/`NSTimer`/`NSScreen`/`NSEvent` + `std/cg` ImageIO RGBA spritesheet rendering, floating `?` thinking badge & multi-line speech bubbles) paired with a `~52 KiB` pure-`linc` JSON lifecycle hook CLI (`std/json_dom` + `std/bufio` + `std/sys` atomic state handoff).
+> - **macOS Computer Use CLI** (14 `.linc` modules): Native macOS desktop GUI automation tool calling Accessibility (`AXUIElement`), `CGEvent`, and window/screen capture APIs directly.
+> - **Browser Use MCP Server** (7 `.linc` modules): Native stdio JSON-RPC MCP server for background browser tab automation, DOM/table inspection, input, and screenshots.
 
 ---
 
@@ -185,10 +191,11 @@ open /tmp/LincCockpit.app
 | `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | Run static SSA/type/effect/`pub`/`stack.alloc` checks, embedded `test` cases, and contract boundary counterexample search. `--module` checks a single module interface (`--module --tests` also runs that module's embedded `test` cases and `pre`/`post` sweeps); `--cache` enables opt-in `.linc-cache/` caching. |
 | `linc canon <file.linc>` | Idempotent canonical formatter. Prints formatted source to `stdout` and strips `#` comments (do not redirect directly into the same input file). |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | Execute `@main` in the deterministic reference VM. |
-| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Emit an Apple Silicon ARM64 Mach-O executable or shared library (`MH_DYLIB`), ad-hoc signed with `/usr/bin/codesign -s -`. `-o` is optional; emits JSON on success. Default `debug_checks` is `false` for standalone `.linc` files and `true` (`[profile.dev]`) for `linc.toml` targets unless `--release` is passed. |
+| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]` | Emit an Apple Silicon ARM64 Mach-O executable or shared library (`MH_DYLIB`), signed with `/usr/bin/codesign` (ad-hoc `-s -` by default, or a custom identity/identifier via `--sign-identity` / `--sign-identifier` or `linc.toml` `[sign]`). `-o` is optional; emits JSON on success. Default `debug_checks` is `false` for standalone `.linc` files and `true` (`[profile.dev]`) for `linc.toml` targets unless `--release` is passed. |
 | `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | Check exact `stdout`, `stderr`, and exit-code parity between the reference VM and the directly emitted ARM64 native binary. |
 | `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | Dump emitted ARM64 instruction words and mnemonics. |
 | `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Build and inside-out sign a macOS `.app` bundle with `Info.plist`, `Contents/Resources/`, `Contents/Frameworks/`, and automatic `@executable_path/../Frameworks` `LC_RPATH`. |
+| `linc std-index [module] [--json]` | List public exports (`pub fn`, `pub struct`, `extern`) across all 21 `std/*.linc` modules (optionally filtered to one module, in human-readable text or structured `--json`). |
 
 ---
 
@@ -196,7 +203,7 @@ open /tmp/LincCockpit.app
 
 - **Direct Darwin syscalls in built-in runtime**: Built-in `io.*`, `mem.alloc`/`mem.free`, `os.*`, and panic-exit helpers in [`src/arm64/runtime.rs`](src/arm64/runtime.rs) emit direct ARM64 `svc #0x80` syscalls (`exit`, `read`, `write`, `open`, `close`, `lseek`, `mmap`, `munmap`). Apple only guarantees ABI stability through `libSystem.B.dylib`, so direct syscalls are a known portability risk across future macOS major releases (user `extern fn` calls already go through `libSystem` / system frameworks via `LC_DYLD_CHAINED_FIXUPS`).
 - **Apple Silicon macOS only**: Targets `arm64-apple-darwin` exclusively. There is no x86-64, Linux, or Windows backend.
-- **Ad-hoc signing only**: Emitted binaries and `.app` bundles are signed locally with `/usr/bin/codesign -s -` for local execution; Developer ID signing and Apple notarization are outside scope.
+- **Default ad-hoc signing & no notarization**: Emitted binaries and `.app` bundles default to local ad-hoc signing (`/usr/bin/codesign -s -`). `linc build` supports custom signing identities/identifiers via `--sign-identity` / `--sign-identifier` (or `linc.toml` `[sign]`), while `linc bundle` currently applies ad-hoc inside-out signing only; Apple notarization is outside scope.
 - **No DWARF / LLDB debug info**: `--debug-checks` embeds a PIE-safe PC-to-`file:line` table in `__TEXT` and prints JSON `x29` frame backtraces to `stderr` instead of generating DWARF/dSYM bundles.
 - **UI locales in showcase apps**: `linc_cockpit` includes an English/Japanese and Light/Dark UI toggle; simpler AppKit demos (`linc_v1_showcase`, `linc_live_studio`, `linc_metal_window`, `linc_webview_demo`) use minimal English labels.
 - **Data, cache & network behavior**: The `linc` compiler itself performs zero network requests and writes only to requested output paths (plus `.linc-cache/` only when `--cache` is passed). Standard library modules such as `std/http` and `std/security` only invoke macOS networking or Keychain APIs when explicitly called by a user program.

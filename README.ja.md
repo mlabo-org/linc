@@ -57,10 +57,10 @@ end
 
 - **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 3.9 万行）**:
   `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
-- **21 本の階層化標準ライブラリ（`std/*.linc`）**:
+- **21 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
   - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
-  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`, `appkit`, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime` 含む）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSRunningApplication` 含む）, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`
   - `linc_cockpit` — ハイブリッド `WKWebView`（日英切替・ライト/ダーク対応 UI）＋ `Contents/Frameworks/` 内の純 `linc` 製 `.dylib` プラグイン 3 本を `@rpath` でライブ差し替え
@@ -83,11 +83,17 @@ end
 |---|---|
 | ![LincLiveStudio ライブ 4 コア レイトレーサ](docs/linc-live-studio.gif) | ![LincWebViewDemo](docs/linc-webview-demo.png) |
 
-### `linc` で構築した外部プロトタイプ
+### `linc` で構築した外部プロトタイプ・実用例
 
-![LincBrowser out-of-tree prototype](docs/linc-browser.png)
+| `LincBrowser`（`std/appkit` + `std/webkit` ブラウザ試作） | フローティング デスクトップペット（約 90 KiB 本体 ＋ 約 52 KiB フック） |
+|---|---|
+| ![LincBrowser out-of-tree prototype](docs/linc-browser.png) | ![純 linc 製フローティング デスクトップペットの動作画面](docs/linc-desktop-pet.jpg) |
 
-> *注*: 上記 `LincBrowser` は `linc`（`std/appkit` + `std/webkit`）で構築した **外部プロトタイプ（out-of-tree prototype）** であり、ソースコードは本リポジトリの `examples/apps/` には同梱されていません。
+> *備考*: 以下はいずれも作者環境で `linc` のみを用いて構築した外部リポジトリ製のツール・アプリであり、ソースコードは本リポジトリの `examples/apps/` には同梱されていません。
+> - **`LincBrowser`**（左）: `std/appkit` + `std/webkit` で構築したネイティブ macOS ブラウザ試作。
+> - **フローティング デスクトップペット＆エージェント連携フック**（右）: 外部依存ゼロの macOS メニューバー常駐・透明フローティングアプリ本体（**約 90 KiB**、`std/appkit` の `NSStatusBar`/`NSTimer`/`NSScreen`/`NSEvent` ＋ `std/cg` の ImageIO RGBA スプライト描画・考え中「？」バッジ・複数行吹き出し）と、エージェントのライフサイクルフック用 CLI バイナリ（**約 52 KiB**、`std/json_dom` ＋ `std/bufio` ＋ `std/sys` のアトミック状態通知）。
+> - **macOS Computer Use CLI**（14 モジュール構成）: Accessibility（`AXUIElement`）・`CGEvent`・画面キャプチャ API を直接叩く macOS デスクトップ GUI 自動操作ツール。
+> - **Browser Use MCP サーバ**（7 モジュール構成）: バックグラウンドタブ操作・DOM / テーブル読み取り・入力・スクリーンショットを stdio JSON-RPC で提供するネイティブ MCP サーバ。
 
 ---
 
@@ -185,10 +191,11 @@ open /tmp/LincCockpit.app
 | `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査（`--module --tests` で対象モジュール自身の埋め込み `test` と `pre`/`post` 契約探索も実行）、`--cache` は任意の `.linc-cache/` を有効化。 |
 | `linc canon <file.linc>` | べき等な正規フォーマッタ。整形結果を `stdout` へ出力し `#` コメントを除去します（入力ファイルへ直接リダイレクトしないでください）。 |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | 決定論的な参照 VM で `@main` を実行。 |
-| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign -s -` でアドホック署名。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |
+| `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign` で署名（既定はアドホック `-s -`、`--sign-identity` / `--sign-identifier` または `linc.toml` の `[sign]` で任意アイデンティティ・識別子を指定可能）。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |
 | `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | 参照 VM と直接出力した ARM64 ネイティブバイナリの `stdout`・`stderr`・終了コードの完全一致を検証。 |
 | `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | 出力された ARM64 命令ワードとニーモニックを表示。 |
 | `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | `Info.plist`・`Contents/Resources/`・`Contents/Frameworks/`・自動 `@executable_path/../Frameworks` `LC_RPATH` 付きで macOS `.app` バンドルを構築し、内側から外側へ署名。 |
+| `linc std-index [module] [--json]` | 標準ライブラリ 21 モジュール（`std/*.linc`）の公開シンボル（`pub fn`・`pub struct`・`extern`）一覧を表示（モジュール名での絞り込み・`--json` 出力に対応）。 |
 
 ---
 
@@ -196,7 +203,7 @@ open /tmp/LincCockpit.app
 
 - **組み込みランタイムの直接 Darwin syscall**: [`src/arm64/runtime.rs`](src/arm64/runtime.rs) の組み込み `io.*`・`mem.alloc`/`mem.free`・`os.*`・パニック終了ヘルパーは ARM64 の `svc #0x80` を直接発行しています（`exit`, `read`, `write`, `open`, `close`, `lseek`, `mmap`, `munmap`）。Apple は `libSystem.B.dylib` 経由の ABI のみを保証しているため、将来の macOS メジャーアップデートで影響を受ける可能性がある既知の制限です（`extern fn` 経由の FFI 呼び出しは `LC_DYLD_CHAINED_FIXUPS` で `libSystem` / 各フレームワークへ動的リンクします）。
 - **Apple Silicon macOS 専用**: `arm64-apple-darwin` のみ対象です。x86-64・Linux・Windows には対応していません。
-- **アドホック署名のみ**: 出力バイナリおよび `.app` バンドルはローカル実行向けの `/usr/bin/codesign -s -` 署名のみ行います。Developer ID 署名や Apple 公証（notarization）は対象外です。
+- **既定はアドホック署名・Apple 公証は対象外**: 出力バイナリおよび `.app` バンドルは既定でローカル実行向けの `/usr/bin/codesign -s -` で署名します。`linc build` は `--sign-identity` / `--sign-identifier`（および `linc.toml` の `[sign]`）による任意アイデンティティ署名に対応しますが、`linc bundle` の `.app` 署名は現時点でアドホック署名のみであり、Apple 公証（notarization）は対象外です。
 - **DWARF / LLDB デバッグ情報なし**: `--debug-checks` は DWARF / dSYM を生成する代わりに、`__TEXT` 内に PIE 対応の PC→`file:line` テーブルを埋め込み、トラップ時に `x29` フレームの JSON バックトレースを `stderr` へ出力します。
 - **ショーケースアプリの UI 言語**: `linc_cockpit` は日本語/英語およびライト/ダーク切替 UI を備えています。簡易 AppKit デモ（`linc_v1_showcase`、`linc_live_studio`、`linc_metal_window`、`linc_webview_demo`）のラベルは最小限の英語表記です。
 - **データ・キャッシュ・通信の挙動**: `linc` コンパイラ自体は一切ネットワーク通信を行わず、指定された出力先以外には書き込みません（`--cache` 指定時のみ `.linc-cache/` を作成）。`std/http` や `std/security` などの標準モジュールは、ユーザープログラムから明示的に呼ばれたときのみ macOS のネットワークや Keychain API を呼び出します。

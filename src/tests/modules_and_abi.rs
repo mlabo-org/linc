@@ -2836,3 +2836,98 @@ end
         assert_eq!(no, vm_o, "p29 stdout mismatch ({})", tag);
     }
 }
+
+#[test]
+fn module_check_tests_runs_only_target_module_tests_and_contracts() {
+    let dir = env::temp_dir().join(format!("linc_mod_tests_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    let dep_path = dir.join("dep.linc");
+    fs::write(
+        &dep_path,
+        r#"module dep
+
+pub fn @inc(%x:i64) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %r:i64 = add.i64 %x %c1
+    ret.i64 %r
+end
+
+test dep_failing_test call @inc(1) == 999
+"#,
+    )
+    .expect("write dep");
+
+    let ok_mod = dir.join("ok_mod.linc");
+    fs::write(
+        &ok_mod,
+        r#"module ok_mod
+import "./dep.linc" as dep
+
+pub fn @double_inc(%x:i64) -> i64 eff[pure]
+  pre ge.i64 %x 0
+  post ge.i64 %ret 2
+  block @entry
+    %a:i64 = call @dep::inc(%x)
+    %b:i64 = call @dep::inc(%a)
+    ret.i64 %b
+end
+
+test ok_zero call @double_inc(0) == 2
+test ok_five call @double_inc(5) == 7
+"#,
+    )
+    .expect("write ok_mod");
+
+    // Full check fails because dep_failing_test runs.
+    let full_prog = frontend::load_program_from_file(&ok_mod).expect("load ok_mod");
+    let full_rep = check_program_full(&full_prog);
+    assert!(
+        full_rep.diagnostics.iter().any(|d| d.code == "E_TEST_FAILED"),
+        "expected full check to catch dep_failing_test, got {:?}",
+        full_rep.diagnostics
+    );
+
+    // Module+tests check runs ONLY ok_mod's embedded tests & contracts, skipping dep's failing test!
+    let mod_rep = crate::check_program_module_tests(&full_prog);
+    assert!(
+        mod_rep.diagnostics.is_empty(),
+        "module+tests check should pass, got {:?}",
+        mod_rep.diagnostics
+    );
+    assert_eq!(mod_rep.tests_passed, 2);
+    assert!(mod_rep.contract_samples_checked > 0);
+
+    // Target module with a broken contract must fail under module+tests.
+    let bad_mod = dir.join("bad_mod.linc");
+    fs::write(
+        &bad_mod,
+        r#"module bad_mod
+import "./dep.linc" as dep
+
+pub fn @bad_contract(%x:i64) -> i64 eff[pure]
+  pre ge.i64 %x 0
+  post gt.i64 %ret 100
+  block @entry
+    %a:i64 = call @dep::inc(%x)
+    ret.i64 %a
+end
+"#,
+    )
+    .expect("write bad_mod");
+
+    let bad_prog = frontend::load_program_from_file(&bad_mod).expect("load bad_mod");
+    let bad_rep = crate::check_program_module_tests(&bad_prog);
+    assert!(
+        bad_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "E_CONTRACT_COUNTEREXAMPLE"),
+        "expected E_CONTRACT_COUNTEREXAMPLE in bad_mod, got {:?}",
+        bad_rep.diagnostics
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

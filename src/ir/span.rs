@@ -35,6 +35,10 @@ impl FileTable {
     pub fn get(&self, file_id: u16) -> Option<&str> {
         self.files.get(file_id as usize).map(|s| s.as_str())
     }
+
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

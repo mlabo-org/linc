@@ -182,7 +182,7 @@ open /tmp/LincCockpit.app
 
 | Command | Description |
 |---|---|
-| `linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]` | Run static SSA/type/effect/`pub`/`stack.alloc` checks, embedded `test` cases, and contract boundary counterexample search. `--module` checks a single module interface; `--cache` enables opt-in `.linc-cache/` caching. |
+| `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | Run static SSA/type/effect/`pub`/`stack.alloc` checks, embedded `test` cases, and contract boundary counterexample search. `--module` checks a single module interface (`--module --tests` also runs that module's embedded `test` cases and `pre`/`post` sweeps); `--cache` enables opt-in `.linc-cache/` caching. |
 | `linc canon <file.linc>` | Idempotent canonical formatter. Prints formatted source to `stdout` and strips `#` comments (do not redirect directly into the same input file). |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | Execute `@main` in the deterministic reference VM. |
 | `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Emit an Apple Silicon ARM64 Mach-O executable or shared library (`MH_DYLIB`), ad-hoc signed with `/usr/bin/codesign -s -`. `-o` is optional; emits JSON on success. Default `debug_checks` is `false` for standalone `.linc` files and `true` (`[profile.dev]`) for `linc.toml` targets unless `--release` is passed. |

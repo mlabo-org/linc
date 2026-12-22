@@ -182,7 +182,7 @@ open /tmp/LincCockpit.app
 
 | コマンド | 説明 |
 |---|---|
-| `linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査、`--cache` は任意の `.linc-cache/` を有効化。 |
+| `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査（`--module --tests` で対象モジュール自身の埋め込み `test` と `pre`/`post` 契約探索も実行）、`--cache` は任意の `.linc-cache/` を有効化。 |
 | `linc canon <file.linc>` | べき等な正規フォーマッタ。整形結果を `stdout` へ出力し `#` コメントを除去します（入力ファイルへ直接リダイレクトしないでください）。 |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | 決定論的な参照 VM で `@main` を実行。 |
 | `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign -s -` でアドホック署名。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |

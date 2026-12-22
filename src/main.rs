@@ -42,6 +42,24 @@ pub(crate) fn check_program_full(prog: &Program) -> CheckReport {
     }
 }
 
+pub(crate) fn check_program_module_tests(prog: &Program) -> CheckReport {
+    let static_rep = sema::check_program_static(prog);
+    if !static_rep.diagnostics.is_empty() {
+        return CheckReport {
+            diagnostics: static_rep.diagnostics,
+            tests_passed: 0,
+            contract_samples_checked: 0,
+        };
+    }
+    let skip_file_ids: HashSet<u16> = (1..prog.file_table.len() as u16).collect();
+    let fuzz_rep = vm::fuzz::run_tests_and_fuzz_filtered(prog, &skip_file_ids);
+    CheckReport {
+        diagnostics: fuzz_rep.diagnostics,
+        tests_passed: fuzz_rep.tests_passed,
+        contract_samples_checked: fuzz_rep.contract_samples_checked,
+    }
+}
+
 pub(crate) fn check_program_with_cache(
     prog: &Program,
     digests: &frontend::ModuleCheckDigests,
@@ -179,7 +197,7 @@ fn print_usage() {
         "linc — Zero-dependency LLM-native flat-SSA compiler (Apple Silicon ARM64 Mach-O)\n\
          \n\
          USAGE:\n\
-           linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]\n\
+           linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]\n\
            linc canon <file.linc>\n\
            linc run <target> [--stdin <path>] [-- <args...>]\n\
            linc build <target> -o <out_binary> [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]\n\
@@ -234,6 +252,7 @@ fn resolve_build_flags(spec: &project::ProjectSpec, flags: &[String]) -> (bool, 
 fn cmd_check(args: &[String]) -> i32 {
     let mut json_mode = false;
     let mut module_mode = false;
+    let mut module_tests = false;
     let mut cache_mode = false;
     let mut cache_dir_opt: Option<PathBuf> = None;
     let mut path_opt: Option<&str> = None;
@@ -242,12 +261,13 @@ fn cmd_check(args: &[String]) -> i32 {
         match args[i].as_str() {
             "--json" => json_mode = true,
             "--module" => module_mode = true,
+            "--tests" => module_tests = true,
             "--cache" => cache_mode = true,
             "--cache-dir" => {
                 i += 1;
                 if i >= args.len() {
                     eprintln!("missing directory after `--cache-dir`");
-                    eprintln!("usage: linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]");
+                    eprintln!("usage: linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]");
                     return 2;
                 }
                 cache_mode = true;
@@ -256,7 +276,7 @@ fn cmd_check(args: &[String]) -> i32 {
             a if !a.starts_with('-') && path_opt.is_none() => path_opt = Some(a),
             other => {
                 eprintln!("unknown flag or extra argument `{}`", other);
-                eprintln!("usage: linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]");
+                eprintln!("usage: linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]");
                 return 2;
             }
         }
@@ -265,7 +285,7 @@ fn cmd_check(args: &[String]) -> i32 {
     let target = match path_opt {
         Some(p) => p,
         None => {
-            eprintln!("usage: linc check [--module] <target> [--cache] [--cache-dir <dir>] [--json]");
+            eprintln!("usage: linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]");
             return 2;
         }
     };
@@ -275,7 +295,28 @@ fn cmd_check(args: &[String]) -> i32 {
         Err(c) => return c,
     };
 
-    let (report, cache_stats) = if module_mode {
+    let (report, cache_stats) = if module_mode && module_tests {
+        let prog = match frontend::load_program_with_roots(&spec.entry_path, &spec.module_roots) {
+            Ok(p) => p,
+            Err(diags) => {
+                if json_mode {
+                    println!("{}", diagnostics_to_json(false, &diags, 0, 0));
+                } else {
+                    for d in &diags {
+                        eprintln!(
+                            "[{}] {}: {} (fix: {})",
+                            d.code,
+                            format_diag_loc(d),
+                            d.message,
+                            d.fix_hint
+                        );
+                    }
+                }
+                return 1;
+            }
+        };
+        (check_program_module_tests(&prog), None)
+    } else if module_mode {
         let prog = match frontend::load_module_for_interface_check_with_roots(
             &spec.entry_path,
             &spec.module_roots,
@@ -370,7 +411,12 @@ fn cmd_check(args: &[String]) -> i32 {
             )
         );
     } else if ok {
-        if module_mode {
+        if module_mode && module_tests {
+            println!(
+                "OK (module+tests): {} (tests_passed={}, contract_samples_checked={})",
+                target, report.tests_passed, report.contract_samples_checked
+            );
+        } else if module_mode {
             println!("OK (module): {}", target);
         } else if let Some((hits, misses)) = cache_stats {
             if hits > 0 && misses == 0 {

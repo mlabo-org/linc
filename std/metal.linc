@@ -12,18 +12,52 @@ end
 const @mtl_sel_name:str = "name"
 const @mtl_sel_new_queue:str = "newCommandQueue"
 const @mtl_sel_new_lib_src:str = "newLibraryWithSource:options:error:"
+const @mtl_sel_new_lib_url:str = "newLibraryWithURL:error:"
 const @mtl_sel_new_fn:str = "newFunctionWithName:"
 const @mtl_sel_new_pso:str = "newComputePipelineStateWithFunction:error:"
+const @mtl_sel_max_tg_threads:str = "maxTotalThreadsPerThreadgroup"
+const @mtl_sel_simd_width:str = "threadExecutionWidth"
 const @mtl_sel_new_buf:str = "newBufferWithLength:options:"
+const @mtl_sel_new_buf_nocopy:str = "newBufferWithBytesNoCopy:length:options:deallocator:"
 const @mtl_sel_contents:str = "contents"
+const @mtl_sel_length:str = "length"
+const @mtl_sel_rec_max_ws:str = "recommendedMaxWorkingSetSize"
+const @mtl_sel_cur_alloc:str = "currentAllocatedSize"
+const @mtl_sel_unified_mem:str = "hasUnifiedMemory"
+const @mtl_sel_supports_family:str = "supportsFamily:"
 const @mtl_sel_cmd_buf:str = "commandBuffer"
 const @mtl_sel_compute_enc:str = "computeCommandEncoder"
+const @mtl_sel_blit_enc:str = "blitCommandEncoder"
 const @mtl_sel_set_pso:str = "setComputePipelineState:"
 const @mtl_sel_set_buf:str = "setBuffer:offset:atIndex:"
+const @mtl_sel_set_bytes:str = "setBytes:length:atIndex:"
+const @mtl_sel_set_tg_mem:str = "setThreadgroupMemoryLength:atIndex:"
 const @mtl_sel_dispatch_threads:str = "dispatchThreads:threadsPerThreadgroup:"
+const @mtl_sel_dispatch_tg:str = "dispatchThreadgroups:threadsPerThreadgroup:"
+const @mtl_sel_mem_barrier:str = "memoryBarrierWithScope:"
+const @mtl_sel_blit_copy:str = "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"
+const @mtl_sel_blit_fill:str = "fillBuffer:range:value:"
 const @mtl_sel_end_enc:str = "endEncoding"
 const @mtl_sel_commit:str = "commit"
 const @mtl_sel_wait_done:str = "waitUntilCompleted"
+const @mtl_sel_gpu_start:str = "GPUStartTime"
+const @mtl_sel_gpu_end:str = "GPUEndTime"
+const @mtl_sel_new_shared_ev:str = "newSharedEvent"
+const @mtl_sel_ev_val:str = "signaledValue"
+const @mtl_sel_ev_set_val:str = "setSignaledValue:"
+const @mtl_sel_ev_wait:str = "waitUntilSignaledValue:timeoutMS:"
+const @mtl_sel_enc_sig_ev:str = "encodeSignalEvent:value:"
+const @mtl_sel_enc_wait_ev:str = "encodeWaitForEvent:value:"
+const @mtl_cls_io_desc:str = "MTLIOCommandQueueDescriptor"
+const @mtl_sel_set_priority:str = "setPriority:"
+const @mtl_sel_set_type:str = "setType:"
+const @mtl_sel_new_io_queue:str = "newIOCommandQueueWithDescriptor:error:"
+const @mtl_sel_new_io_file:str = "newIOFileHandleWithURL:error:"
+const @mtl_sel_io_load_buf:str = "loadBuffer:offset:size:sourceHandle:sourceHandleOffset:"
+const @mtl_sel_io_add_barrier:str = "addBarrier"
+const @mtl_sel_io_sig_ev:str = "signalEvent:value:"
+const @mtl_sel_io_wait_ev:str = "waitForEvent:value:"
+const @mtl_sel_status:str = "status"
 const @mtl_sel_next_drawable:str = "nextDrawable"
 const @mtl_sel_texture:str = "texture"
 const @mtl_sel_present_drawable:str = "presentDrawable:"
@@ -189,4 +223,360 @@ pub fn @mtl_cmd_present_drawable(%cmd:i64, %drawable:i64) -> void eff[io]
     %sel:i64 = call @objc::sel_registerName(%sn)
     call.void @objc::objc_msg_void1(%cmd, %sel, %drawable)
     ret.void
+end
+
+# Device capability & memory queries
+
+pub fn @mtl_device_recommended_max_working_set(%dev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_rec_max_ws
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %sz:i64 = call @objc::objc_msg0(%dev, %sel)
+    ret.i64 %sz
+end
+
+pub fn @mtl_device_current_allocated_size(%dev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_cur_alloc
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %sz:i64 = call @objc::objc_msg0(%dev, %sel)
+    ret.i64 %sz
+end
+
+pub fn @mtl_device_has_unified_memory(%dev:i64) -> bool eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_unified_mem
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ok:bool = call @objc::objc_msg_bool0(%dev, %sel)
+    ret.bool %ok
+end
+
+pub fn @mtl_device_supports_family(%dev:i64, %gpu_family:i64) -> bool eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_supports_family
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ok:bool = call @objc::objc_msg_bool1(%dev, %sel, %gpu_family)
+    ret.bool %ok
+end
+
+# Library / PSO separation (compile once, create many PSOs)
+
+pub fn @mtl_new_library_from_source(%dev:i64, %msl_cstr:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %ns_src:i64 = call @objc::objc_nsstring(%msl_cstr)
+    %sn_lib:i64 = str.ptr @mtl_sel_new_lib_src
+    %sel_lib:i64 = call @objc::sel_registerName(%sn_lib)
+    %lib:i64 = call @objc::objc_msg3(%dev, %sel_lib, %ns_src, %z, %err_out_ptr)
+    ret.i64 %lib
+end
+
+pub fn @mtl_new_library_from_file(%dev:i64, %path_cstr:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %url:i64 = call @objc::objc_file_url(%path_cstr)
+    %u_nil:bool = eq.i64 %url %z
+    cbr %u_nil @ret_nil @load
+  block @load
+    %sn:i64 = str.ptr @mtl_sel_new_lib_url
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %lib:i64 = call @objc::objc_msg2(%dev, %sel, %url, %err_out_ptr)
+    ret.i64 %lib
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @mtl_new_pso_from_library(%dev:i64, %lib:i64, %fn_cstr:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %ns_fn:i64 = call @objc::objc_nsstring(%fn_cstr)
+    %sn_fn:i64 = str.ptr @mtl_sel_new_fn
+    %sel_fn:i64 = call @objc::sel_registerName(%sn_fn)
+    %mfn:i64 = call @objc::objc_msg1(%lib, %sel_fn, %ns_fn)
+    %fn_ok:bool = ne.i64 %mfn %z
+    cbr %fn_ok @make_pso @fail
+  block @make_pso
+    %sn_pso:i64 = str.ptr @mtl_sel_new_pso
+    %sel_pso:i64 = call @objc::sel_registerName(%sn_pso)
+    %pso:i64 = call @objc::objc_msg2(%dev, %sel_pso, %mfn, %err_out_ptr)
+    call.void @objc::objc_release(%mfn)
+    ret.i64 %pso
+  block @fail
+    ret.i64 %z
+end
+
+pub fn @mtl_pso_max_threads_per_tg(%pso:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_max_tg_threads
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %n:i64 = call @objc::objc_msg0(%pso, %sel)
+    ret.i64 %n
+end
+
+pub fn @mtl_pso_simd_width(%pso:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_simd_width
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %n:i64 = call @objc::objc_msg0(%pso, %sel)
+    ret.i64 %n
+end
+
+# Buffers: storage options & zero-copy page-aligned / mmap backing
+
+pub fn @mtl_new_buffer(%dev:i64, %byte_len:i64, %opts:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_new_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %buf:i64 = call @objc::objc_msg2(%dev, %sel, %byte_len, %opts)
+    ret.i64 %buf
+end
+
+pub fn @mtl_new_buffer_no_copy(%dev:i64, %ptr:i64, %byte_len:i64, %opts:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %sn:i64 = str.ptr @mtl_sel_new_buf_nocopy
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %buf:i64 = call @objc::objc_msg4(%dev, %sel, %ptr, %byte_len, %opts, %z)
+    ret.i64 %buf
+end
+
+pub fn @mtl_buffer_length(%buf:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_length
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %n:i64 = call @objc::objc_msg0(%buf, %sel)
+    ret.i64 %n
+end
+
+# Advanced compute encoding (threadgroups, shared memory, inline bytes, barriers)
+
+pub fn @mtl_set_bytes(%enc:i64, %ptr:i64, %len:i64, %index:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_set_bytes
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void3(%enc, %sel, %ptr, %len, %index)
+    ret.void
+end
+
+pub fn @mtl_set_threadgroup_memory(%enc:i64, %byte_len:i64, %index:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_set_tg_mem
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%enc, %sel, %byte_len, %index)
+    ret.void
+end
+
+pub fn @mtl_dispatch_threadgroups(%enc:i64, %groups_ptr:i64, %tg_ptr:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_dispatch_tg
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%enc, %sel, %groups_ptr, %tg_ptr)
+    ret.void
+end
+
+pub fn @mtl_memory_barrier(%enc:i64, %scope:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_mem_barrier
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%enc, %sel, %scope)
+    ret.void
+end
+
+# Blit encoder (buffer copy & fill)
+
+pub fn @mtl_blit_encoder(%cb:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_blit_enc
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %enc:i64 = call @objc::objc_msg0(%cb, %sel)
+    ret.i64 %enc
+end
+
+pub fn @mtl_blit_copy_buffer(%enc:i64, %src:i64, %src_off:i64, %dst:i64, %dst_off:i64, %size:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_blit_copy
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void5(%enc, %sel, %src, %src_off, %dst, %dst_off, %size)
+    ret.void
+end
+
+pub fn @mtl_blit_fill_buffer(%enc:i64, %buf:i64, %loc:i64, %len:i64, %val:u8) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_blit_fill
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void4_u8(%enc, %sel, %buf, %loc, %len, %val)
+    ret.void
+end
+
+# GPU timing & MTLSharedEvent synchronization
+
+pub fn @mtl_cb_gpu_start_time(%cb:i64) -> f64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_gpu_start
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %t:f64 = call @objc::objc_msg_f64_0(%cb, %sel)
+    ret.f64 %t
+end
+
+pub fn @mtl_cb_gpu_end_time(%cb:i64) -> f64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_gpu_end
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %t:f64 = call @objc::objc_msg_f64_0(%cb, %sel)
+    ret.f64 %t
+end
+
+pub fn @mtl_new_shared_event(%dev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_new_shared_ev
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ev:i64 = call @objc::objc_msg0(%dev, %sel)
+    ret.i64 %ev
+end
+
+pub fn @mtl_shared_event_value(%ev:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_ev_val
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %v:i64 = call @objc::objc_msg0(%ev, %sel)
+    ret.i64 %v
+end
+
+pub fn @mtl_shared_event_set_value(%ev:i64, %val:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_ev_set_val
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%ev, %sel, %val)
+    ret.void
+end
+
+pub fn @mtl_shared_event_wait(%ev:i64, %val:i64, %timeout_ms:i64) -> bool eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_ev_wait
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %ok:bool = call @objc::objc_msg_bool2(%ev, %sel, %val, %timeout_ms)
+    ret.bool %ok
+end
+
+pub fn @mtl_cb_signal_event(%cb:i64, %ev:i64, %val:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_enc_sig_ev
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%cb, %sel, %ev, %val)
+    ret.void
+end
+
+pub fn @mtl_cb_wait_event(%cb:i64, %ev:i64, %val:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_enc_wait_ev
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%cb, %sel, %ev, %val)
+    ret.void
+end
+
+# Metal Fast Resource Loading (MTLIOCommandQueue / MTLIOFileHandle / MTLIOCommandBuffer)
+
+pub fn @mtl_new_io_queue(%dev:i64, %priority:i64, %queue_type:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %cn:i64 = str.ptr @mtl_cls_io_desc
+    %desc:i64 = call @objc::objc_alloc_init(%cn)
+    %d_nil:bool = eq.i64 %desc %z
+    cbr %d_nil @ret_nil @cfg
+  block @cfg
+    %sp:i64 = str.ptr @mtl_sel_set_priority
+    call.void @objc::objc_call_void1(%desc, %sp, %priority)
+    %st:i64 = str.ptr @mtl_sel_set_type
+    call.void @objc::objc_call_void1(%desc, %st, %queue_type)
+    %sn:i64 = str.ptr @mtl_sel_new_io_queue
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %q:i64 = call @objc::objc_msg2(%dev, %sel, %desc, %err_out_ptr)
+    call.void @objc::objc_release(%desc)
+    ret.i64 %q
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @mtl_new_io_file_handle(%dev:i64, %path_cstr:i64, %err_out_ptr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    mem.store.i64 %err_out_ptr %z %z
+    %url:i64 = call @objc::objc_file_url(%path_cstr)
+    %u_nil:bool = eq.i64 %url %z
+    cbr %u_nil @ret_nil @open_h
+  block @open_h
+    %sn:i64 = str.ptr @mtl_sel_new_io_file
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %h:i64 = call @objc::objc_msg2(%dev, %sel, %url, %err_out_ptr)
+    ret.i64 %h
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @mtl_io_command_buffer(%io_queue:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_cmd_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %cb:i64 = call @objc::objc_msg0(%io_queue, %sel)
+    ret.i64 %cb
+end
+
+pub fn @mtl_io_load_buffer(%io_cb:i64, %buf:i64, %buf_off:i64, %size:i64, %file_handle:i64, %file_off:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_io_load_buf
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void5(%io_cb, %sel, %buf, %buf_off, %size, %file_handle, %file_off)
+    ret.void
+end
+
+pub fn @mtl_io_add_barrier(%io_cb:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_io_add_barrier
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%io_cb, %sel)
+    ret.void
+end
+
+pub fn @mtl_io_signal_event(%io_cb:i64, %ev:i64, %val:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_io_sig_ev
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%io_cb, %sel, %ev, %val)
+    ret.void
+end
+
+pub fn @mtl_io_wait_event(%io_cb:i64, %ev:i64, %val:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_io_wait_ev
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void2(%io_cb, %sel, %ev, %val)
+    ret.void
+end
+
+pub fn @mtl_io_commit(%io_cb:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_commit
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%io_cb, %sel)
+    ret.void
+end
+
+pub fn @mtl_io_wait_completed(%io_cb:i64) -> void eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_wait_done
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void0(%io_cb, %sel)
+    ret.void
+end
+
+pub fn @mtl_io_status(%io_cb:i64) -> i64 eff[io]
+  block @entry
+    %sn:i64 = str.ptr @mtl_sel_status
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    %st:i64 = call @objc::objc_msg0(%io_cb, %sel)
+    ret.i64 %st
 end

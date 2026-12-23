@@ -1,0 +1,373 @@
+module std_math
+
+pub struct @Rng256
+  s0:i64
+  s1:i64
+  s2:i64
+  s3:i64
+end
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @expf(%x:f32) -> f32 as "_expf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @logf(%x:f32) -> f32 as "_logf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @cosf(%x:f32) -> f32 as "_cosf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @sinf(%x:f32) -> f32 as "_sinf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @powf(%x:f32, %y:f32) -> f32 as "_powf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @tanhf(%x:f32) -> f32 as "_tanhf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @erff(%x:f32) -> f32 as "_erff"
+pub extern "/usr/lib/libSystem.B.dylib" fn @floorf(%x:f32) -> f32 as "_floorf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @ceilf(%x:f32) -> f32 as "_ceilf"
+
+pub extern "/usr/lib/libSystem.B.dylib" fn @exp(%x:f64) -> f64 as "_exp"
+pub extern "/usr/lib/libSystem.B.dylib" fn @log(%x:f64) -> f64 as "_log"
+pub extern "/usr/lib/libSystem.B.dylib" fn @cos(%x:f64) -> f64 as "_cos"
+pub extern "/usr/lib/libSystem.B.dylib" fn @sin(%x:f64) -> f64 as "_sin"
+pub extern "/usr/lib/libSystem.B.dylib" fn @pow(%x:f64, %y:f64) -> f64 as "_pow"
+pub extern "/usr/lib/libSystem.B.dylib" fn @tanh(%x:f64) -> f64 as "_tanh"
+pub extern "/usr/lib/libSystem.B.dylib" fn @erf(%x:f64) -> f64 as "_erf"
+pub extern "/usr/lib/libSystem.B.dylib" fn @floor(%x:f64) -> f64 as "_floor"
+pub extern "/usr/lib/libSystem.B.dylib" fn @ceil(%x:f64) -> f64 as "_ceil"
+
+# Pure IEEE-754 BF16 <-> F32 bit-level conversions (VM-verifiable)
+
+pub fn @bf16_to_f32_bits(%bf16:i64) -> i64 eff[pure]
+  block @entry
+    %m16:i64 = const.i64 65535
+    %c16:i64 = const.i64 16
+    %lo:i64 = and.i64 %bf16 %m16
+    %u32:i64 = shl.i64 %lo %c16
+    ret.i64 %u32
+end
+
+pub fn @bf16_to_f32(%bf16:i64) -> f32 eff[pure]
+  block @entry
+    %u32:i64 = call @bf16_to_f32_bits(%bf16)
+    %v:f32 = f32.from_bits %u32
+    ret.f32 %v
+end
+
+pub fn @f32_bits_to_bf16(%bits:i64) -> i64 eff[pure]
+  block @entry
+    %m32:i64 = const.i64 4294967295
+    %m16:i64 = const.i64 65535
+    %abs_mask:i64 = const.i64 2147483647
+    %inf_bits:i64 = const.i64 2139095040
+    %c16:i64 = const.i64 16
+    %one:i64 = const.i64 1
+    %b:i64 = and.i64 %bits %m32
+    %ab:i64 = and.i64 %b %abs_mask
+    %is_nan:bool = gt.i64 %ab %inf_bits
+    cbr %is_nan @nan_case @round_case
+  block @nan_case
+    %qnan_bit:i64 = const.i64 64
+    %top:i64 = ushr.i64 %b %c16
+    %q:i64 = or.i64 %top %qnan_bit
+    %res_nan:i64 = and.i64 %q %m16
+    ret.i64 %res_nan
+  block @round_case
+    %top_r:i64 = ushr.i64 %b %c16
+    %lsb:i64 = and.i64 %top_r %one
+    %bias0:i64 = const.i64 32767
+    %bias:i64 = add.i64 %bias0 %lsb
+    %sum:i64 = add.i64 %b %bias
+    %sh:i64 = ushr.i64 %sum %c16
+    %res:i64 = and.i64 %sh %m16
+    ret.i64 %res
+end
+
+pub fn @f32_to_bf16(%x:f32) -> i64 eff[pure]
+  block @entry
+    %b:i64 = f32.to_bits %x
+    %r:i64 = call @f32_bits_to_bf16(%b)
+    ret.i64 %r
+end
+
+# Pure IEEE-754 binary16 (FP16) <-> F32 bit-level conversions (VM-verifiable)
+
+pub fn @f16_to_f32_bits(%f16:i64) -> i64 eff[pure]
+  block @entry
+    %m16:i64 = const.i64 65535
+    %h:i64 = and.i64 %f16 %m16
+    %sign_mask:i64 = const.i64 32768
+    %c16:i64 = const.i64 16
+    %c10:i64 = const.i64 10
+    %c13:i64 = const.i64 13
+    %c23:i64 = const.i64 23
+    %exp_mask:i64 = const.i64 31
+    %mant_mask:i64 = const.i64 1023
+    %z:i64 = const.i64 0
+    %c31:i64 = const.i64 31
+    %s16:i64 = and.i64 %h %sign_mask
+    %sign32:i64 = shl.i64 %s16 %c16
+    %e_raw:i64 = ushr.i64 %h %c10
+    %exp:i64 = and.i64 %e_raw %exp_mask
+    %mant:i64 = and.i64 %h %mant_mask
+    %is_zero_exp:bool = eq.i64 %exp %z
+    cbr %is_zero_exp @zero_or_sub @check_inf
+  block @zero_or_sub
+    %is_zero_mant:bool = eq.i64 %mant %z
+    cbr %is_zero_mant @ret_zero @sub_norm(%mant, %z)
+  block @ret_zero
+    ret.i64 %sign32
+  block @sub_norm(%sm:i64, %shift_cnt:i64)
+    %c1024:i64 = const.i64 1024
+    %done:bool = ge.i64 %sm %c1024
+    cbr %done @sub_pack @sub_step
+  block @sub_step
+    %one:i64 = const.i64 1
+    %nsm:i64 = shl.i64 %sm %one
+    %ncnt:i64 = add.i64 %shift_cnt %one
+    br @sub_norm(%nsm, %ncnt)
+  block @sub_pack
+    %base_exp:i64 = const.i64 113
+    %e32_s:i64 = sub.i64 %base_exp %shift_cnt
+    %e32_sh:i64 = shl.i64 %e32_s %c23
+    %m_clean:i64 = and.i64 %sm %mant_mask
+    %m32_s:i64 = shl.i64 %m_clean %c13
+    %t_s:i64 = or.i64 %sign32 %e32_sh
+    %res_s:i64 = or.i64 %t_s %m32_s
+    ret.i64 %res_s
+  block @check_inf
+    %is_inf_nan:bool = eq.i64 %exp %c31
+    cbr %is_inf_nan @inf_or_nan @normal
+  block @inf_or_nan
+    %inf32:i64 = const.i64 2139095040
+    %is_inf:bool = eq.i64 %mant %z
+    cbr %is_inf @ret_inf @ret_nan
+  block @ret_inf
+    %res_inf:i64 = or.i64 %sign32 %inf32
+    ret.i64 %res_inf
+  block @ret_nan
+    %qnan32:i64 = const.i64 4194304
+    %m32_n:i64 = shl.i64 %mant %c13
+    %t0:i64 = or.i64 %sign32 %inf32
+    %t1:i64 = or.i64 %t0 %qnan32
+    %res_n:i64 = or.i64 %t1 %m32_n
+    ret.i64 %res_n
+  block @normal
+    %bias_diff:i64 = const.i64 112
+    %e32:i64 = add.i64 %exp %bias_diff
+    %e32_p:i64 = shl.i64 %e32 %c23
+    %m32_p:i64 = shl.i64 %mant %c13
+    %t_n:i64 = or.i64 %sign32 %e32_p
+    %res_norm:i64 = or.i64 %t_n %m32_p
+    ret.i64 %res_norm
+end
+
+pub fn @f16_to_f32(%f16:i64) -> f32 eff[pure]
+  block @entry
+    %u32:i64 = call @f16_to_f32_bits(%f16)
+    %v:f32 = f32.from_bits %u32
+    ret.f32 %v
+end
+
+pub fn @f32_bits_to_f16(%bits:i64) -> i64 eff[pure]
+  block @entry
+    %m32:i64 = const.i64 4294967295
+    %b:i64 = and.i64 %bits %m32
+    %c16:i64 = const.i64 16
+    %c23:i64 = const.i64 23
+    %c13:i64 = const.i64 13
+    %c10:i64 = const.i64 10
+    %sign_mask16:i64 = const.i64 32768
+    %exp_mask:i64 = const.i64 255
+    %mant_mask:i64 = const.i64 8388607
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %s_sh:i64 = ushr.i64 %b %c16
+    %sign16:i64 = and.i64 %s_sh %sign_mask16
+    %e_sh:i64 = ushr.i64 %b %c23
+    %exp:i64 = and.i64 %e_sh %exp_mask
+    %mant:i64 = and.i64 %b %mant_mask
+    %is_inf_nan:bool = eq.i64 %exp %exp_mask
+    cbr %is_inf_nan @inf_nan @finite
+  block @inf_nan
+    %is_inf:bool = eq.i64 %mant %z
+    cbr %is_inf @ret_inf @ret_nan
+  block @ret_inf
+    %inf16:i64 = const.i64 31744
+    %ri:i64 = or.i64 %sign16 %inf16
+    ret.i64 %ri
+  block @ret_nan
+    %qnan16:i64 = const.i64 32256
+    %m_top:i64 = ushr.i64 %mant %c13
+    %t0:i64 = or.i64 %sign16 %qnan16
+    %rn:i64 = or.i64 %t0 %m_top
+    ret.i64 %rn
+  block @finite
+    %c127:i64 = const.i64 127
+    %unbiased:i64 = sub.i64 %exp %c127
+    %c15:i64 = const.i64 15
+    %is_ovf:bool = gt.i64 %unbiased %c15
+    cbr %is_ovf @ret_inf @check_norm
+  block @check_norm
+    %neg14:i64 = const.i64 -14
+    %is_norm:bool = ge.i64 %unbiased %neg14
+    cbr %is_norm @normal @check_sub
+  block @normal
+    %h_exp:i64 = add.i64 %unbiased %c15
+    %h_exp_sh:i64 = shl.i64 %h_exp %c10
+    %m_hi:i64 = ushr.i64 %mant %c13
+    %rem_mask:i64 = const.i64 8191
+    %half:i64 = const.i64 4096
+    %rem:i64 = and.i64 %mant %rem_mask
+    %lsb:i64 = and.i64 %m_hi %one
+    %gt_half:bool = gt.i64 %rem %half
+    %eq_half:bool = eq.i64 %rem %half
+    %lsb_odd:bool = eq.i64 %lsb %one
+    %tie_up:bool = and.bool %eq_half %lsb_odd
+    %round_up:bool = or.bool %gt_half %tie_up
+    %inc:i64 = select.i64 %round_up %one %z
+    %base0:i64 = or.i64 %h_exp_sh %m_hi
+    %base1:i64 = add.i64 %base0 %inc
+    %res_norm:i64 = or.i64 %sign16 %base1
+    ret.i64 %res_norm
+  block @check_sub
+    %neg24:i64 = const.i64 -24
+    %is_sub:bool = ge.i64 %unbiased %neg24
+    cbr %is_sub @subnormal @ret_underflow
+  block @subnormal
+    %imp_bit:i64 = const.i64 8388608
+    %full_m:i64 = or.i64 %mant %imp_bit
+    %neg1:i64 = const.i64 -1
+    %sh0:i64 = sub.i64 %neg1 %unbiased
+    %q:i64 = ushr.i64 %full_m %sh0
+    %sh_m1:i64 = sub.i64 %sh0 %one
+    %half_s:i64 = shl.i64 %one %sh_m1
+    %full_mask:i64 = shl.i64 %one %sh0
+    %rmask_s:i64 = sub.i64 %full_mask %one
+    %rem_s:i64 = and.i64 %full_m %rmask_s
+    %lsb_s:i64 = and.i64 %q %one
+    %gt_s:bool = gt.i64 %rem_s %half_s
+    %eq_s:bool = eq.i64 %rem_s %half_s
+    %odd_s:bool = eq.i64 %lsb_s %one
+    %tie_s:bool = and.bool %eq_s %odd_s
+    %up_s:bool = or.bool %gt_s %tie_s
+    %inc_s:i64 = select.i64 %up_s %one %z
+    %q_r:i64 = add.i64 %q %inc_s
+    %res_sub:i64 = or.i64 %sign16 %q_r
+    ret.i64 %res_sub
+  block @ret_underflow
+    ret.i64 %sign16
+end
+
+pub fn @f32_to_f16(%x:f32) -> i64 eff[pure]
+  block @entry
+    %b:i64 = f32.to_bits %x
+    %r:i64 = call @f32_bits_to_f16(%b)
+    ret.i64 %r
+end
+
+# Deterministic PRNG: SplitMix64 seeding + Xoshiro256**
+
+fn @rotl64(%x:i64, %k:i64) -> i64 eff[pure]
+  block @entry
+    %c64:i64 = const.i64 64
+    %rk:i64 = sub.i64 %c64 %k
+    %hi:i64 = shl.i64 %x %k
+    %lo:i64 = ushr.i64 %x %rk
+    %r:i64 = or.i64 %hi %lo
+    ret.i64 %r
+end
+
+fn @splitmix64_step(%state:i64) -> i64 eff[pure]
+  block @entry
+    %c30:i64 = const.i64 30
+    %c27:i64 = const.i64 27
+    %c31:i64 = const.i64 31
+    %m1:i64 = const.i64 -4658895280553007687
+    %m2:i64 = const.i64 -7723592293110705685
+    %s1:i64 = ushr.i64 %state %c30
+    %x1:i64 = xor.i64 %state %s1
+    %z1:i64 = mul.i64 %x1 %m1
+    %s2:i64 = ushr.i64 %z1 %c27
+    %x2:i64 = xor.i64 %z1 %s2
+    %z2:i64 = mul.i64 %x2 %m2
+    %s3:i64 = ushr.i64 %z2 %c31
+    %out:i64 = xor.i64 %z2 %s3
+    ret.i64 %out
+end
+
+pub fn @rng_seed(%rng:i64, %seed:i64) -> void eff[io]
+  block @entry
+    %gamma:i64 = const.i64 -7046029254386353131
+    %st0:i64 = add.i64 %seed %gamma
+    %v0:i64 = call @splitmix64_step(%st0)
+    %st1:i64 = add.i64 %st0 %gamma
+    %v1:i64 = call @splitmix64_step(%st1)
+    %st2:i64 = add.i64 %st1 %gamma
+    %v2:i64 = call @splitmix64_step(%st2)
+    %st3:i64 = add.i64 %st2 %gamma
+    %v3:i64 = call @splitmix64_step(%st3)
+    field.store @Rng256.s0 %rng %v0
+    field.store @Rng256.s1 %rng %v1
+    field.store @Rng256.s2 %rng %v2
+    field.store @Rng256.s3 %rng %v3
+    ret.void
+end
+
+pub fn @rng_next_u64(%rng:i64) -> i64 eff[io]
+  block @entry
+    %s0:i64 = field.load @Rng256.s0 %rng
+    %s1:i64 = field.load @Rng256.s1 %rng
+    %s2:i64 = field.load @Rng256.s2 %rng
+    %s3:i64 = field.load @Rng256.s3 %rng
+    %c5:i64 = const.i64 5
+    %c7:i64 = const.i64 7
+    %c9:i64 = const.i64 9
+    %c17:i64 = const.i64 17
+    %c45:i64 = const.i64 45
+    %p0:i64 = mul.i64 %s1 %c5
+    %r0:i64 = call @rotl64(%p0, %c7)
+    %res:i64 = mul.i64 %r0 %c9
+    %t:i64 = shl.i64 %s1 %c17
+    %ns2:i64 = xor.i64 %s2 %s0
+    %ns3_0:i64 = xor.i64 %s3 %s1
+    %ns1:i64 = xor.i64 %s1 %ns2
+    %ns0:i64 = xor.i64 %s0 %ns3_0
+    %ns2_f:i64 = xor.i64 %ns2 %t
+    %ns3:i64 = call @rotl64(%ns3_0, %c45)
+    field.store @Rng256.s0 %rng %ns0
+    field.store @Rng256.s1 %rng %ns1
+    field.store @Rng256.s2 %rng %ns2_f
+    field.store @Rng256.s3 %rng %ns3
+    ret.i64 %res
+end
+
+pub fn @rng_next_f32(%rng:i64) -> f32 eff[io]
+  block @entry
+    %u:i64 = call @rng_next_u64(%rng)
+    %c40:i64 = const.i64 40
+    %top24:i64 = ushr.i64 %u %c40
+    %fv:f32 = f32.from_i64 %top24
+    %scale:f32 = const.f32 0.000000059604644775390625
+    %out:f32 = mul.f32 %fv %scale
+    ret.f32 %out
+end
+
+pub fn @rng_next_f64(%rng:i64) -> f64 eff[io]
+  block @entry
+    %u:i64 = call @rng_next_u64(%rng)
+    %c11:i64 = const.i64 11
+    %top53:i64 = ushr.i64 %u %c11
+    %dv:f64 = f64.from_i64 %top53
+    %scale:f64 = const.f64 0.00000000000000011102230246251565
+    %out:f64 = mul.f64 %dv %scale
+    ret.f64 %out
+end
+
+# Embedded pure VM unit tests for BF16 & FP16 conversions
+test bf16_one_to_f32 call @bf16_to_f32_bits(16256) == 1065353216
+test bf16_neg_two_to_f32 call @bf16_to_f32_bits(49152) == 3221225472
+test f32_one_to_bf16 call @f32_bits_to_bf16(1065353216) == 16256
+test f32_pi_to_bf16 call @f32_bits_to_bf16(1078530011) == 16457
+test f16_one_to_f32 call @f16_to_f32_bits(15360) == 1065353216
+test f16_neg_two_to_f32 call @f16_to_f32_bits(49152) == 3221225472
+test f16_half_to_f32 call @f16_to_f32_bits(14336) == 1056964608
+test f16_min_subnormal_to_f32 call @f16_to_f32_bits(1) == 864026624
+test f16_inf_to_f32 call @f16_to_f32_bits(31744) == 2139095040
+test f32_one_to_f16 call @f32_bits_to_f16(1065353216) == 15360
+test f32_neg_two_to_f16 call @f32_bits_to_f16(3221225472) == 49152
+test f32_half_to_f16 call @f32_bits_to_f16(1056964608) == 14336
+test f32_min_subnormal_to_f16 call @f32_bits_to_f16(864026624) == 1
+test f32_inf_to_f16 call @f32_bits_to_f16(2139095040) == 31744
+test f32_overflow_to_f16_inf call @f32_bits_to_f16(1203982336) == 31744

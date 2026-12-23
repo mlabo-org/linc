@@ -57,10 +57,10 @@ Running `./bin/linc check examples/bad_contract.linc --json` immediately exits n
 
 - **Compiler (`src/`, ~39k LOC pure Rust, 0 external crates)**:
   `ir/` (flat SSA IR & JSON diagnostics), `frontend/` (parser, idempotent `canon`, aliased `import ... as ...`, `pub` visibility, bijective symbol mangling, opt-in `.linc-cache/`), `sema/` (SSA dominance/type/effect checker, C-ABI struct layout, Darwin ARM64 ABI planner), `opt/` (inlining, folding, DSE, store-to-load forwarding, LICM, loop rotation, if-conversion, NEON pair hoisting), `vm/` (deterministic reference interpreter + contract fuzzer), `arm64/` (linear-scan GPR + unified FP/NEON register allocator, ISel, LSE atomics, `__TEXT` `--debug-checks` backtrace walker), `macho/` (`MH_EXECUTE` & `MH_DYLIB` emitter), `project.rs` (`linc.toml`), and `bundle.rs` (`.app` packager + TN2206 inside-out `codesign -s -`).
-- **21 Tiered Standard Library Modules (`std/*.linc`)** (inspect all public exports anytime via `linc std-index [module] [--json]`):
+- **22 Tiered Standard Library Modules (`std/*.linc`)** (inspect all public exports anytime via `linc std-index [module] [--json]`):
   - **Tier 0 (Pure / VM-verifiable)**: `result`, `mem`, `str`
-  - **Tier 1 (Darwin POSIX, Concurrency & Runtime)**: `sys` (including `open`/`flock`/`ftruncate`/`clock_gettime`), `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg` (including ImageIO, `CGBitmapContext`, drawing & rounded-rect `CGPath`), `appkit` (including `NSWindow`, `NSMenu`, `NSStatusBar`, `NSTimer`, `NSScreen`, `NSEvent`, `NSRunningApplication`), `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 1 (Darwin POSIX, Math, Concurrency & Runtime)**: `sys` (including `open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint`), `math` (`libm`, pure IEEE-754 `f16`/`bf16` <-> `f32`, `Xoshiro256**` PRNG), `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2 (macOS Frameworks & Services)**: `objc`, `cf`, `cg` (including ImageIO, `CGBitmapContext`, drawing & rounded-rect `CGPath`), `appkit` (including `NSWindow`, `NSMenu`, `NSStatusBar`, `NSTimer`, `NSScreen`, `NSEvent`, `NSRunningApplication`), `metal` (compute, `NoCopy` buffers, threadgroups/shared memory, barriers, blit, `MTLSharedEvent`, `MTLIOCommandQueue`), `sqlite`, `security`, `json`, `http`, `webkit`
 - **Showcase Applications (`examples/apps/`)**:
   - `linc_v1_showcase` — Multi-module packaged macOS `.app` with AppKit `NSWindow`, `NSMenu`, and resizable Retina `CAMetalLayer`.
   - `linc_cockpit` — Hybrid `WKWebView` (JA/EN + Light/Dark UI) + live hot-swapped pure-`linc` `.dylib` plugins staged inside `Contents/Frameworks/` via `@rpath`.
@@ -195,7 +195,7 @@ open /tmp/LincCockpit.app
 | `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | Check exact `stdout`, `stderr`, and exit-code parity between the reference VM and the directly emitted ARM64 native binary. |
 | `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | Dump emitted ARM64 instruction words and mnemonics. |
 | `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | Build and inside-out sign a macOS `.app` bundle with `Info.plist`, `Contents/Resources/`, `Contents/Frameworks/`, and automatic `@executable_path/../Frameworks` `LC_RPATH`. |
-| `linc std-index [module] [--json]` | List public exports (`pub fn`, `pub struct`, `extern`) across all 21 `std/*.linc` modules (optionally filtered to one module, in human-readable text or structured `--json`). |
+| `linc std-index [module] [--json]` | List public exports (`pub fn`, `pub struct`, `extern`) across all 22 `std/*.linc` modules (optionally filtered to one module, in human-readable text or structured `--json`). |
 
 ---
 

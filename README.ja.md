@@ -57,10 +57,10 @@ end
 
 - **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 3.9 万行）**:
   `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
-- **21 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
+- **22 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
   - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
-  - **Tier 1（Darwin POSIX・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime` 含む）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSRunningApplication` 含む）, `metal`, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 1（Darwin POSIX・数値計算・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint` 含む）, `math`（`libm`・純 `linc` IEEE-754 `f16`/`bf16` <-> `f32`・`Xoshiro256**` PRNG）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`
   - `linc_cockpit` — ハイブリッド `WKWebView`（日英切替・ライト/ダーク対応 UI）＋ `Contents/Frameworks/` 内の純 `linc` 製 `.dylib` プラグイン 3 本を `@rpath` でライブ差し替え
@@ -195,7 +195,7 @@ open /tmp/LincCockpit.app
 | `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | 参照 VM と直接出力した ARM64 ネイティブバイナリの `stdout`・`stderr`・終了コードの完全一致を検証。 |
 | `linc disasm <target> [--release] [--debug-checks] [--no-opt]` | 出力された ARM64 命令ワードとニーモニックを表示。 |
 | `linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]` | `Info.plist`・`Contents/Resources/`・`Contents/Frameworks/`・自動 `@executable_path/../Frameworks` `LC_RPATH` 付きで macOS `.app` バンドルを構築し、内側から外側へ署名。 |
-| `linc std-index [module] [--json]` | 標準ライブラリ 21 モジュール（`std/*.linc`）の公開シンボル（`pub fn`・`pub struct`・`extern`）一覧を表示（モジュール名での絞り込み・`--json` 出力に対応）。 |
+| `linc std-index [module] [--json]` | 標準ライブラリ 22 モジュール（`std/*.linc`）の公開シンボル（`pub fn`・`pub struct`・`extern`）一覧を表示（モジュール名での絞り込み・`--json` 出力に対応）。 |
 
 ---
 

@@ -1983,3 +1983,362 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_phase32_llm_std_foundation_math_sys_metal_native() {
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_p32_llm_std_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir p32");
+
+    // Prepare a 16 KiB test weight/data file on disk for mmap/pread/MTLIOCommandQueue verification.
+    let data_path = dir.join("weights.bin");
+    let mut data_bytes = vec![0u8; 16384];
+    for i in 0..4096u32 {
+        let v = i.wrapping_mul(2654435761u32) ^ 0x5A5A_1234u32;
+        data_bytes[i as usize * 4..i as usize * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fs::write(&data_path, &data_bytes).expect("write weights.bin");
+
+    let src = r##"module p32_llm_std_test
+
+import "std/sys.linc" as sys
+import "std/objc.linc" as objc
+import "std/math.linc" as math
+import "std/metal.linc" as mtl
+
+const @msl_src:str = "#include <metal_stdlib>\nusing namespace metal;\nstruct ScaleParams { uint count; float scale; float bias; };\nkernel void tiled_dot(device const float* a [[buffer(0)]], device const float* b [[buffer(1)]], device float* partial [[buffer(2)]], threadgroup float* scratch [[threadgroup(0)]], uint lid [[thread_position_in_threadgroup]], uint gid [[thread_position_in_grid]], uint tgid [[threadgroup_position_in_grid]], uint tg_size [[threads_per_threadgroup]]) {\n    scratch[lid] = a[gid] * b[gid];\n    threadgroup_barrier(mem_flags::mem_threadgroup);\n    for (uint s = tg_size / 2; s > 0; s >>= 1) {\n        if (lid < s) scratch[lid] += scratch[lid + s];\n        threadgroup_barrier(mem_flags::mem_threadgroup);\n    }\n    if (lid == 0) partial[tgid] = scratch[0];\n}\nkernel void affine_u32(device const float* inp [[buffer(0)]], device float* out [[buffer(1)]], constant ScaleParams& p [[buffer(2)]], uint gid [[thread_position_in_grid]]) {\n    if (gid < p.count) out[gid] = inp[gid] * p.scale + p.bias;\n}\n"
+
+const @fn_dot:str = "tiled_dot"
+const @fn_aff:str = "affine_u32"
+const @sep:str = "|"
+
+struct @ScaleParams
+  count:u32
+  scale:f32
+  bias:f32
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %two:i64 = const.i64 2
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+
+    # 1. std/math: libm + FP16/BF16 + Xoshiro256** PRNG
+    %f0:f32 = const.f32 0.0
+    %f1_5:f32 = const.f32 1.5
+    %e0:f32 = call @math::expf(%f0)
+    %e15:f32 = call @math::expf(%f1_5)
+    %l15:f32 = call @math::logf(%e15)
+    %c0:f32 = call @math::cosf(%f0)
+    %t0:f32 = call @math::tanhf(%f0)
+    %diff_l:f32 = sub.f32 %l15 %f1_5
+    %adiff_l:f32 = abs.f32 %diff_l
+    %eps:f32 = const.f32 0.0001
+    %f1:f32 = const.f32 1.0
+    %ok_e0:bool = eq.f32 %e0 %f1
+    %ok_l15:bool = lt.f32 %adiff_l %eps
+    %ok_c0:bool = eq.f32 %c0 %f1
+    %ok_t0:bool = eq.f32 %t0 %f0
+    %h_15:i64 = call @math::f32_to_f16(%f1_5)
+    %rt_15:f32 = call @math::f16_to_f32(%h_15)
+    %ok_f16:bool = eq.f32 %rt_15 %f1_5
+    %bf_15:i64 = call @math::f32_to_bf16(%f1_5)
+    %rt_bf:f32 = call @math::bf16_to_f32(%bf_15)
+    %ok_bf16:bool = eq.f32 %rt_bf %f1_5
+
+    %rng:i64 = stack.alloc.struct @math::Rng256
+    %seed:i64 = const.i64 123456789
+    call.void @math::rng_seed(%rng, %seed)
+    %r0:i64 = call @math::rng_next_u64(%rng)
+    %r1:i64 = call @math::rng_next_u64(%rng)
+    %rf:f32 = call @math::rng_next_f32(%rng)
+    %ok_rng_ne:bool = ne.i64 %r0 %r1
+    %ok_rf_lo:bool = ge.f32 %rf %f0
+    %ok_rf_hi:bool = lt.f32 %rf %f1
+    %m0:bool = and.bool %ok_e0 %ok_l15
+    %m1:bool = and.bool %ok_c0 %ok_t0
+    %m2:bool = and.bool %ok_f16 %ok_bf16
+    %m3:bool = and.bool %ok_rng_ne %ok_rf_lo
+    %m4:bool = and.bool %m0 %m1
+    %m5:bool = and.bool %m2 %m3
+    %m6:bool = and.bool %m4 %m5
+    %math_ok:bool = and.bool %m6 %ok_rf_hi
+
+    # 2. std/sys: page_size, memsize, phys_footprint, mmap/madvise/pread/munmap, posix_memalign
+    %ps:i64 = call @sys::sys_page_size()
+    %memsz:i64 = call @sys::sys_memsize_bytes()
+    %fp:i64 = call @sys::sys_phys_footprint()
+    %path_p:i64 = os.argv %one
+    %fd:i64 = call @sys::c_open(%path_p, %z)
+    %c16k:i64 = const.i64 16384
+    %mm:i64 = call @sys::sys_mmap_file_ro(%fd, %c16k, %z)
+    %adv1:i64 = call @sys::sys_madvise_willneed(%mm, %c16k)
+    %mm_w0:i64 = mem.load.u32 %mm %z
+    %c4092:i64 = const.i64 4092
+    %c4:i64 = const.i64 4
+    %mm_last:i64 = mem.load.u32 %mm %c4092
+    %pr_buf:i64 = stack.alloc 8 8
+    %pr_n:i64 = call @sys::c_pread(%fd, %pr_buf, %c4, %c4092)
+    %pr_val:i64 = mem.load.u32 %pr_buf %z
+    %adv2:i64 = call @sys::sys_madvise_dontneed(%mm, %c16k)
+    %unm:i64 = call @sys::c_munmap(%mm, %c16k)
+    %cl:i64 = call @sys::c_close(%fd)
+
+    %ok_ps:bool = eq.i64 %ps %c16k
+    %ok_mem:bool = gt.i64 %memsz %z
+    %ok_fp:bool = gt.i64 %fp %z
+    %ok_pr:bool = eq.i64 %pr_n %c4
+    %ok_pr_eq:bool = eq.i64 %pr_val %mm_last
+    %ok_adv:bool = eq.i64 %adv1 %z
+    %ok_adv2:bool = eq.i64 %adv2 %z
+    %ok_unm:bool = eq.i64 %unm %z
+    %ok_cl:bool = eq.i64 %cl %z
+    %s0:bool = and.bool %ok_ps %ok_mem
+    %s1:bool = and.bool %ok_fp %ok_pr
+    %s2:bool = and.bool %ok_pr_eq %ok_adv
+    %s3:bool = and.bool %ok_adv2 %ok_unm
+    %s4:bool = and.bool %s0 %s1
+    %s5:bool = and.bool %s2 %s3
+    %s6:bool = and.bool %s4 %s5
+    %sys_ok:bool = and.bool %s6 %ok_cl
+
+    # 3. std/metal: device queries, lib/PSO split, NoCopy buffer, threadgroup reduction + 1-CB barrier + Blit + SharedEvent + IOQueue
+    %err_p:i64 = stack.alloc 8 8
+    %groups_p:i64 = stack.alloc.struct @mtl::MTLSize
+    %tg_p:i64 = stack.alloc.struct @mtl::MTLSize
+    %params_p:i64 = stack.alloc.struct @ScaleParams
+
+    %dev:i64 = call @mtl::MTLCreateSystemDefaultDevice()
+    %rec_ws:i64 = call @mtl::mtl_device_recommended_max_working_set(%dev)
+    %unified:bool = call @mtl::mtl_device_has_unified_memory(%dev)
+    %c1007:i64 = const.i64 1007
+    %fam7:bool = call @mtl::mtl_device_supports_family(%dev, %c1007)
+    %q:i64 = call @mtl::mtl_new_queue(%dev)
+
+    %src_p:i64 = str.ptr @msl_src
+    %lib:i64 = call @mtl::mtl_new_library_from_source(%dev, %src_p, %err_p)
+    %fn1_p:i64 = str.ptr @fn_dot
+    %fn2_p:i64 = str.ptr @fn_aff
+    %pso_dot:i64 = call @mtl::mtl_new_pso_from_library(%dev, %lib, %fn1_p, %err_p)
+    %pso_aff:i64 = call @mtl::mtl_new_pso_from_library(%dev, %lib, %fn2_p, %err_p)
+    %simd_w:i64 = call @mtl::mtl_pso_simd_width(%pso_dot)
+    %max_tg:i64 = call @mtl::mtl_pso_max_threads_per_tg(%pso_dot)
+
+    # Zero-copy 16 KiB aligned CPU memory wrapped directly as MTLBuffer (NoCopy)
+    %a_mem:i64 = call @sys::sys_aligned_alloc(%c16k, %c16k)
+    %b_mem:i64 = call @sys::sys_aligned_alloc(%c16k, %c16k)
+    %c256:i64 = const.i64 256
+    br @fill_ab(%z)
+
+  block @fill_ab(%i:i64)
+    %done:bool = ge.i64 %i %c256
+    cbr %done @run_gpu @fill_step
+
+  block @fill_step
+    %off:i64 = mul.i64 %i %c4
+    %fi:f32 = f32.from_i64 %i
+    %f_one:f32 = const.f32 1.0
+    %va:f32 = add.f32 %fi %f_one
+    %f_two:f32 = const.f32 2.0
+    mem.store.f32 %a_mem %off %va
+    mem.store.f32 %b_mem %off %f_two
+    %ni:i64 = add.i64 %i %one
+    br @fill_ab(%ni)
+
+  block @run_gpu
+    %buf_a:i64 = call @mtl::mtl_new_buffer_no_copy(%dev, %a_mem, %c16k, %z)
+    %buf_b:i64 = call @mtl::mtl_new_buffer_no_copy(%dev, %b_mem, %c16k, %z)
+    %len_a:i64 = call @mtl::mtl_buffer_length(%buf_a)
+    %buf_part:i64 = call @mtl::mtl_new_buffer(%dev, %c16k, %z)
+    %buf_out:i64 = call @mtl::mtl_new_buffer(%dev, %c16k, %z)
+    %buf_copy:i64 = call @mtl::mtl_new_buffer(%dev, %c16k, %z)
+    %cur_alloc:i64 = call @mtl::mtl_device_current_allocated_size(%dev)
+
+    %ev:i64 = call @mtl::mtl_new_shared_event(%dev)
+    %cb:i64 = call @mtl::mtl_command_buffer(%q)
+
+    # Blit fill buf_copy with 0xAB before overwriting first 16 bytes later
+    %blit0:i64 = call @mtl::mtl_blit_encoder(%cb)
+    %c171:i64 = const.i64 171
+    call.void @mtl::mtl_blit_fill_buffer(%blit0, %buf_copy, %z, %c16k, %c171)
+    call.void @mtl::mtl_end_encoding(%blit0)
+
+    # Single compute encoder: Kernel 1 (threadgroup shared mem dot of 256 elems) -> barrier -> Kernel 2 (setBytes affine)
+    %enc:i64 = call @mtl::mtl_compute_encoder(%cb)
+    call.void @mtl::mtl_set_pso(%enc, %pso_dot)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_a, %z, %z)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_b, %z, %one)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_part, %z, %two)
+    %tg_mem_bytes:i64 = const.i64 1024
+    call.void @mtl::mtl_set_threadgroup_memory(%enc, %tg_mem_bytes, %z)
+    call.void @mtl::mtl_size_set(%groups_p, %one, %one, %one)
+    call.void @mtl::mtl_size_set(%tg_p, %c256, %one, %one)
+    call.void @mtl::mtl_dispatch_threadgroups(%enc, %groups_p, %tg_p)
+
+    # Barrier inside same compute encoder (MTLBarrierScopeBuffers = 1)
+    call.void @mtl::mtl_memory_barrier(%enc, %one)
+
+    # Kernel 2: out[0] = partial[0] * 3.0 + 10.0  (sum(1..256)*2 = 65792 -> 65792*3 + 10 = 197386)
+    %f3:f32 = const.f32 3.0
+    %f10:f32 = const.f32 10.0
+    field.store @ScaleParams.count %params_p %one
+    field.store @ScaleParams.scale %params_p %f3
+    field.store @ScaleParams.bias %params_p %f10
+    %psz:i64 = struct.size @ScaleParams
+    call.void @mtl::mtl_set_pso(%enc, %pso_aff)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_part, %z, %z)
+    call.void @mtl::mtl_set_buffer(%enc, %buf_out, %z, %one)
+    call.void @mtl::mtl_set_bytes(%enc, %params_p, %psz, %two)
+    call.void @mtl::mtl_size_set(%groups_p, %one, %one, %one)
+    call.void @mtl::mtl_size_set(%tg_p, %one, %one, %one)
+    call.void @mtl::mtl_dispatch_threadgroups(%enc, %groups_p, %tg_p)
+    call.void @mtl::mtl_end_encoding(%enc)
+
+    # Blit copy 16 bytes from buf_out -> buf_copy
+    %blit1:i64 = call @mtl::mtl_blit_encoder(%cb)
+    %c16:i64 = const.i64 16
+    call.void @mtl::mtl_blit_copy_buffer(%blit1, %buf_out, %z, %buf_copy, %z, %c16)
+    call.void @mtl::mtl_end_encoding(%blit1)
+
+    # Signal SharedEvent = 42, commit, wait via SharedEvent + waitUntilCompleted for GPU timings
+    %c42:i64 = const.i64 42
+    %c5000:i64 = const.i64 5000
+    call.void @mtl::mtl_cb_signal_event(%cb, %ev, %c42)
+    call.void @mtl::mtl_commit(%cb)
+    %ev_waited:bool = call @mtl::mtl_shared_event_wait(%ev, %c42, %c5000)
+    call.void @mtl::mtl_wait_completed(%cb)
+    %ev_val1:i64 = call @mtl::mtl_shared_event_value(%ev)
+    %gpu_t0:f64 = call @mtl::mtl_cb_gpu_start_time(%cb)
+    %gpu_t1:f64 = call @mtl::mtl_cb_gpu_end_time(%cb)
+    %ok_gpu_t:bool = ge.f64 %gpu_t1 %gpu_t0
+
+    %p_copy:i64 = call @mtl::mtl_buffer_contents(%buf_copy)
+    %got_f:f32 = mem.load.f32 %p_copy %z
+    %got_i:i64 = f32.to_i64 %got_f
+    %fill_byte:i64 = mem.load.u8 %p_copy %c16
+
+    # 4. MTLIOCommandQueue: direct file -> GPU buffer load with SharedEvent = 99
+    %io_q:i64 = call @mtl::mtl_new_io_queue(%dev, %z, %z, %err_p)
+    %io_h:i64 = call @mtl::mtl_new_io_file_handle(%dev, %path_p, %err_p)
+    %buf_io:i64 = call @mtl::mtl_new_buffer(%dev, %c16k, %z)
+    %io_cb:i64 = call @mtl::mtl_io_command_buffer(%io_q)
+    call.void @mtl::mtl_io_load_buffer(%io_cb, %buf_io, %z, %c16k, %io_h, %z)
+    call.void @mtl::mtl_io_add_barrier(%io_cb)
+    %c99:i64 = const.i64 99
+    call.void @mtl::mtl_io_signal_event(%io_cb, %ev, %c99)
+    call.void @mtl::mtl_io_commit(%io_cb)
+    call.void @mtl::mtl_io_wait_completed(%io_cb)
+    %io_st:i64 = call @mtl::mtl_io_status(%io_cb)
+    %ev_val2:i64 = call @mtl::mtl_shared_event_value(%ev)
+    %p_io:i64 = call @mtl::mtl_buffer_contents(%buf_io)
+    %io_w0:i64 = mem.load.u32 %p_io %z
+    %io_last:i64 = mem.load.u32 %p_io %c4092
+
+    %ok_io_match:bool = eq.i64 %io_w0 %mm_w0
+    %ok_io_last:bool = eq.i64 %io_last %mm_last
+    %ok_rec:bool = gt.i64 %rec_ws %z
+    %ok_alloc:bool = gt.i64 %cur_alloc %z
+    %ok_len_a:bool = eq.i64 %len_a %c16k
+    %ok_max_tg:bool = ge.i64 %max_tg %c256
+
+    %b_math:i64 = select.i64 %math_ok %one %z
+    %b_sys:i64 = select.i64 %sys_ok %one %z
+    %b_uni:i64 = select.i64 %unified %one %z
+    %b_fam:i64 = select.i64 %fam7 %one %z
+    %b_rec:i64 = select.i64 %ok_rec %one %z
+    %b_alloc:i64 = select.i64 %ok_alloc %one %z
+    %b_lena:i64 = select.i64 %ok_len_a %one %z
+    %b_maxtg:i64 = select.i64 %ok_max_tg %one %z
+    %b_evw:i64 = select.i64 %ev_waited %one %z
+    %b_gput:i64 = select.i64 %ok_gpu_t %one %z
+    %b_iom:i64 = select.i64 %ok_io_match %one %z
+    %b_iol:i64 = select.i64 %ok_io_last %one %z
+
+    io.write_i64 %b_math
+    io.write_str @sep
+    io.write_i64 %b_sys
+    io.write_str @sep
+    io.write_i64 %b_uni
+    io.write_str @sep
+    io.write_i64 %b_fam
+    io.write_str @sep
+    io.write_i64 %b_rec
+    io.write_str @sep
+    io.write_i64 %b_alloc
+    io.write_str @sep
+    io.write_i64 %b_lena
+    io.write_str @sep
+    io.write_i64 %b_maxtg
+    io.write_str @sep
+    io.write_i64 %simd_w
+    io.write_str @sep
+    io.write_i64 %got_i
+    io.write_str @sep
+    io.write_i64 %fill_byte
+    io.write_str @sep
+    io.write_i64 %b_evw
+    io.write_str @sep
+    io.write_i64 %ev_val1
+    io.write_str @sep
+    io.write_i64 %b_gput
+    io.write_str @sep
+    io.write_i64 %io_st
+    io.write_str @sep
+    io.write_i64 %ev_val2
+    io.write_str @sep
+    io.write_i64 %b_iom
+    io.write_str @sep
+    io.write_i64 %b_iol
+    io.write_nl
+
+    # Cleanup
+    call.void @objc::objc_release(%buf_io)
+    call.void @objc::objc_release(%io_h)
+    call.void @objc::objc_release(%io_q)
+    call.void @objc::objc_release(%ev)
+    call.void @objc::objc_release(%buf_copy)
+    call.void @objc::objc_release(%buf_out)
+    call.void @objc::objc_release(%buf_part)
+    call.void @objc::objc_release(%buf_b)
+    call.void @objc::objc_release(%buf_a)
+    call.void @objc::objc_release(%pso_aff)
+    call.void @objc::objc_release(%pso_dot)
+    call.void @objc::objc_release(%lib)
+    call.void @objc::objc_release(%q)
+    call.void @objc::objc_release(%dev)
+    call.void @sys::c_free(%b_mem)
+    call.void @sys::c_free(%a_mem)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end
+"##;
+
+    let src_path = dir.join("p32.linc");
+    fs::write(&src_path, src).expect("write p32.linc");
+    let prog = frontend::load_program_from_file(&src_path).expect("load p32.linc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "p32 diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "p32 opt diags: {:?}", opt_rep.diagnostics);
+
+    let expected = "1|1|1|1|1|1|1|1|32|197386|171|1|42|1|3|99|1|1\n";
+    let arg_path = data_path.to_str().unwrap().to_string();
+
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile p32");
+        let bin = dir.join(format!("p32_bin_{}", tag));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho p32");
+        let (code, out, err) =
+            run_native_binary_full(&bin, std::slice::from_ref(&arg_path), &[]).expect("run p32");
+        assert_eq!(code, 0, "p32 exit != 0 ({}); stdout={} stderr={}", tag, out, err);
+        assert_eq!(out, expected, "p32 output mismatch ({})", tag);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

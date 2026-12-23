@@ -1,5 +1,7 @@
 module std_sys
 
+const @std_sys_hw_memsize:str = "hw.memsize"
+
 pub struct @Timespec
   tv_sec:i64
   tv_nsec:i64
@@ -87,6 +89,15 @@ pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addclose(
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addopen(%actions:i64, %fd:i32, %path:i64, %oflag:i32, %mode:u16) -> i32 as "_posix_spawn_file_actions_addopen"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_init(%attr:i64) -> i32 as "_posix_spawnattr_init"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_destroy(%attr:i64) -> i32 as "_posix_spawnattr_destroy"
+pub extern "/usr/lib/libSystem.B.dylib" static @mach_task_self_:i64 as "_mach_task_self_"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_mmap(%addr:i64, %len:i64, %prot:i32, %flags:i32, %fd:i32, %offset:i64) -> i64 as "_mmap"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_munmap(%addr:i64, %len:i64) -> i32 as "_munmap"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_madvise(%addr:i64, %len:i64, %advice:i32) -> i32 as "_madvise"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_pread(%fd:i32, %buf:i64, %nbyte:i64, %offset:i64) -> i64 as "_pread"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_memalign(%memptr:i64, %alignment:i64, %size:i64) -> i32 as "_posix_memalign"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_getpagesize() -> i32 as "_getpagesize"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_sysctlbyname(%name:i64, %oldp:i64, %oldlenp:i64, %newp:i64, %newlen:i64) -> i32 as "_sysctlbyname"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_task_info(%target_task:u32, %flavor:u32, %task_info_out:i64, %count_ptr:i64) -> i32 as "_task_info"
 
 pub fn @sys_uptime_ns() -> i64 eff[io]
   block @entry
@@ -148,4 +159,99 @@ pub fn @stat_is_lnk(%mode:i64) -> bool eff[pure]
     %want:i64 = const.i64 40960
     %ok:bool = eq.i64 %kind %want
     ret.bool %ok
+end
+
+pub fn @sys_page_size() -> i64 eff[io]
+  block @entry
+    %ps:i64 = call @c_getpagesize()
+    ret.i64 %ps
+end
+
+pub fn @sys_aligned_alloc(%align:i64, %size:i64) -> i64 eff[io]
+  block @entry
+    %out_p:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    mem.store.i64 %out_p %z %z
+    %rc:i64 = call @c_posix_memalign(%out_p, %align, %size)
+    %ok:bool = eq.i64 %rc %z
+    cbr %ok @ret_ptr @ret_null
+  block @ret_ptr
+    %ptr:i64 = mem.load.i64 %out_p %z
+    ret.i64 %ptr
+  block @ret_null
+    ret.i64 %z
+end
+
+pub fn @sys_mmap_file_ro(%fd:i32, %len:i64, %offset:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %prot_r:i64 = const.i64 1
+    %map_priv:i64 = const.i64 2
+    %p:i64 = call @c_mmap(%z, %len, %prot_r, %map_priv, %fd, %offset)
+    %failed:i64 = const.i64 -1
+    %is_bad:bool = eq.i64 %p %failed
+    %res:i64 = select.i64 %is_bad %z %p
+    ret.i64 %res
+end
+
+pub fn @sys_madvise_willneed(%addr:i64, %len:i64) -> i32 eff[io]
+  block @entry
+    %adv:i64 = const.i64 3
+    %rc:i64 = call @c_madvise(%addr, %len, %adv)
+    ret.i64 %rc
+end
+
+pub fn @sys_madvise_dontneed(%addr:i64, %len:i64) -> i32 eff[io]
+  block @entry
+    %adv:i64 = const.i64 4
+    %rc:i64 = call @c_madvise(%addr, %len, %adv)
+    ret.i64 %rc
+end
+
+pub fn @sys_madvise_free(%addr:i64, %len:i64) -> i32 eff[io]
+  block @entry
+    %adv:i64 = const.i64 5
+    %rc:i64 = call @c_madvise(%addr, %len, %adv)
+    ret.i64 %rc
+end
+
+pub fn @sys_phys_footprint() -> i64 eff[io]
+  block @entry
+    %info:i64 = stack.alloc 384 8
+    %cnt_p:i64 = stack.alloc 4 4
+    %z:i64 = const.i64 0
+    %cnt_init:i64 = const.i64 93
+    mem.store.u32 %cnt_p %z %cnt_init
+    %self_addr:i64 = extern.addr @mach_task_self_
+    %task:i64 = mem.load.u32 %self_addr %z
+    %flavor:i64 = const.i64 22
+    %kr:i64 = call @c_task_info(%task, %flavor, %info, %cnt_p)
+    %ok:bool = eq.i64 %kr %z
+    cbr %ok @read_fp @fail
+  block @read_fp
+    %off_fp:i64 = const.i64 144
+    %fp:i64 = mem.load.i64 %info %off_fp
+    ret.i64 %fp
+  block @fail
+    %neg1:i64 = const.i64 -1
+    ret.i64 %neg1
+end
+
+pub fn @sys_memsize_bytes() -> i64 eff[io]
+  block @entry
+    %val_p:i64 = stack.alloc 8 8
+    %len_p:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %c8:i64 = const.i64 8
+    mem.store.i64 %val_p %z %z
+    mem.store.i64 %len_p %z %c8
+    %nm:i64 = str.ptr @std_sys_hw_memsize
+    %rc:i64 = call @c_sysctlbyname(%nm, %val_p, %len_p, %z, %z)
+    %ok:bool = eq.i64 %rc %z
+    cbr %ok @read_val @fail
+  block @read_val
+    %v:i64 = mem.load.i64 %val_p %z
+    ret.i64 %v
+  block @fail
+    ret.i64 %z
 end

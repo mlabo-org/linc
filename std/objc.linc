@@ -4,7 +4,9 @@ const @std_objc_cls_nsstring:str = "NSString"
 const @std_objc_cls_nsnumber:str = "NSNumber"
 const @std_objc_cls_nsmdict:str = "NSMutableDictionary"
 const @std_objc_cls_nsmarr:str = "NSMutableArray"
+const @std_objc_cls_nsurl:str = "NSURL"
 const @std_objc_sel_str_utf8:str = "stringWithUTF8String:"
+const @std_objc_sel_file_url:str = "fileURLWithPath:"
 const @std_objc_sel_utf8:str = "UTF8String"
 const @std_objc_sel_len:str = "length"
 const @std_objc_sel_alloc:str = "alloc"
@@ -34,10 +36,17 @@ pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg0(%recv:i64, %sel:i64) -> i64 
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg1(%recv:i64, %sel:i64, %a0:i64) -> i64 as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> i64 as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg3(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg4(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg5(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64, %a4:i64) -> i64 as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg6(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64, %a4:i64, %a5:i64) -> i64 as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void0(%recv:i64, %sel:i64) -> void as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void1(%recv:i64, %sel:i64, %a0:i64) -> void as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> void as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void3(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void4(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void5(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64, %a4:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void6(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:i64, %a4:i64, %a5:i64) -> void as "_objc_msgSend"
+pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_void4_u8(%recv:i64, %sel:i64, %a0:i64, %a1:i64, %a2:i64, %a3:u8) -> void as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool0(%recv:i64, %sel:i64) -> bool as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool1(%recv:i64, %sel:i64, %a0:i64) -> bool as "_objc_msgSend"
 pub extern "/usr/lib/libobjc.A.dylib" fn @objc_msg_bool2(%recv:i64, %sel:i64, %a0:i64, %a1:i64) -> bool as "_objc_msgSend"
@@ -304,4 +313,24 @@ pub fn @objc_num_bool(%v:bool) -> i64 eff[io]
     %sel:i64 = call @sel_registerName(%sn)
     %n:i64 = call @objc_msg_bool_arg1(%cls, %sel, %v)
     ret.i64 %n
+end
+
+pub fn @objc_file_url(%path_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @std_objc_cls_nsurl
+    %cls:i64 = call @foundation_get_class(%cn)
+    %cls_nil:bool = eq.i64 %cls %z
+    cbr %cls_nil @ret_nil @make_path
+  block @make_path
+    %ns_path:i64 = call @objc_nsstring(%path_cstr)
+    %p_nil:bool = eq.i64 %ns_path %z
+    cbr %p_nil @ret_nil @make_url
+  block @make_url
+    %sn:i64 = str.ptr @std_objc_sel_file_url
+    %sel:i64 = call @sel_registerName(%sn)
+    %url:i64 = call @objc_msg1(%cls, %sel, %ns_path)
+    ret.i64 %url
+  block @ret_nil
+    ret.i64 %z
 end

@@ -60,7 +60,7 @@ end
 - **22 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
   - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
   - **Tier 1（Darwin POSIX・数値計算・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint` 含む）, `math`（`libm`・純 `linc` IEEE-754 `f16`/`bf16` <-> `f32`・`Xoshiro256**` PRNG）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSColor`・`NSFont`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSGraphicsContext`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`
   - `linc_cockpit` — ハイブリッド `WKWebView`（日英切替・ライト/ダーク対応 UI）＋ `Contents/Frameworks/` 内の純 `linc` 製 `.dylib` プラグイン 3 本を `@rpath` でライブ差し替え

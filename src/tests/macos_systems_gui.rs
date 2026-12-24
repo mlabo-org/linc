@@ -2342,3 +2342,321 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_phase33_std_appkit_widget_helpers_native() {
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_p33_appkit_widgets_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir p33");
+
+    let src = r##"module p33_appkit_widgets
+
+import "std/objc.linc" as objc
+import "std/cg.linc" as cg
+import "std/appkit.linc" as app
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_ptr_bool(%recv:i64, %sel:i64, %a0:i64, %a1:bool) -> i64 as "_objc_msgSend"
+
+const @win_title:str = "P33Widget"
+const @lbl_text:str = "Clock"
+const @mi_top:str = "Always On Top"
+const @mi_quit:str = "Quit"
+const @sel_order:str = "orderFront:"
+const @key_q:str = "q"
+const @sep:str = "|"
+
+const @cls_nsgfxctx:str = "NSGraphicsContext"
+const @sel_red:str = "redComponent"
+const @sel_alpha:str = "alphaComponent"
+const @sel_pt_size:str = "pointSize"
+const @sel_is_movable_bg:str = "isMovableByWindowBackground"
+const @sel_bg_color:str = "backgroundColor"
+const @sel_font:str = "font"
+const @sel_alignment:str = "alignment"
+const @sel_text_color:str = "textColor"
+const @sel_state:str = "state"
+const @sel_num_items:str = "numberOfItems"
+const @sel_menu:str = "menu"
+const @sel_gc_with_cg:str = "graphicsContextWithCGContext:flipped:"
+const @sel_save_gs:str = "saveGraphicsState"
+const @sel_restore_gs:str = "restoreGraphicsState"
+const @sel_set_curr_ctx:str = "setCurrentContext:"
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @f64_pct(%v:f64) -> i64 eff[pure]
+  block @entry
+    %c100:f64 = const.f64 100.0
+    %c05:f64 = const.f64 0.5
+    %scaled:f64 = mul.f64 %v %c100
+    %rounded:f64 = add.f64 %scaled %c05
+    %i:i64 = f64.to_i64 %rounded
+    ret.i64 %i
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %z:i64 = const.i64 0
+    %tbool:bool = const.bool true
+    %fbool:bool = const.bool false
+
+    # 1. NSColor & NSFont helpers before app_shared() (proves AppKit anchor works standalone)
+    %r25:f64 = const.f64 0.25
+    %g50:f64 = const.f64 0.50
+    %b75:f64 = const.f64 0.75
+    %a50:f64 = const.f64 0.50
+    %c_srgb:i64 = call @app::app_color_srgb(%r25, %g50, %b75, %a50)
+    %c_clear:i64 = call @app::app_color_clear()
+
+    %s_red_p:i64 = str.ptr @sel_red
+    %sel_red:i64 = call @objc::sel_registerName(%s_red_p)
+    %s_alp_p:i64 = str.ptr @sel_alpha
+    %sel_alp:i64 = call @objc::sel_registerName(%s_alp_p)
+    %red_f:f64 = call @objc::objc_msg_f64_0(%c_srgb, %sel_red)
+    %alp_f:f64 = call @objc::objc_msg_f64_0(%c_srgb, %sel_alp)
+    %clr_a_f:f64 = call @objc::objc_msg_f64_0(%c_clear, %sel_alp)
+    %red_pct:i64 = call @f64_pct(%red_f)
+    %alp_pct:i64 = call @f64_pct(%alp_f)
+    %clr_a_pct:i64 = call @f64_pct(%clr_a_f)
+
+    %fs14:f64 = const.f64 14.0
+    %fw30:f64 = const.f64 0.30
+    %fs46:f64 = const.f64 46.0
+    %fw40:f64 = const.f64 0.40
+    %fs12:f64 = const.f64 12.0
+    %fw00:f64 = const.f64 0.0
+    %f_sys:i64 = call @app::app_font_system(%fs14, %fw30)
+    %f_mdig:i64 = call @app::app_font_monospaced_digit(%fs46, %fw40)
+    %f_mono:i64 = call @app::app_font_monospaced(%fs12, %fw00)
+
+    %s_ps_p:i64 = str.ptr @sel_pt_size
+    %sel_ps:i64 = call @objc::sel_registerName(%s_ps_p)
+    %ps1_f:f64 = call @objc::objc_msg_f64_0(%f_sys, %sel_ps)
+    %ps2_f:f64 = call @objc::objc_msg_f64_0(%f_mdig, %sel_ps)
+    %ps3_f:f64 = call @objc::objc_msg_f64_0(%f_mono, %sel_ps)
+    %ps1:i64 = f64.to_i64 %ps1_f
+    %ps2:i64 = f64.to_i64 %ps2_f
+    %ps3:i64 = f64.to_i64 %ps3_f
+
+    # 2. Window movable-by-background & backgroundColor
+    %app_obj:i64 = call @app::app_shared()
+    %f0:f64 = const.f64 0.0
+    %w164:f64 = const.f64 164.0
+    %wt:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %w164, %w164, %z, %wt)
+
+    %s_mb_p:i64 = str.ptr @sel_is_movable_bg
+    %sel_mb:i64 = call @objc::sel_registerName(%s_mb_p)
+    call.void @app::app_window_set_movable_by_background(%win, %tbool)
+    %mov_on:bool = call @objc::objc_msg_bool0(%win, %sel_mb)
+    call.void @app::app_window_set_movable_by_background(%win, %fbool)
+    %mov_off:bool = call @objc::objc_msg_bool0(%win, %sel_mb)
+
+    call.void @app::app_window_set_background_color(%win, %c_srgb)
+    %s_bg_p:i64 = str.ptr @sel_bg_color
+    %got_bg:i64 = call @objc::objc_call0(%win, %s_bg_p)
+    %bg_a_f:f64 = call @objc::objc_msg_f64_0(%got_bg, %sel_alp)
+    %bg_a_pct:i64 = call @f64_pct(%bg_a_f)
+
+    # 3. Control & TextField styling (font, alignment, textColor)
+    %x8:f64 = const.f64 8.0
+    %w120:f64 = const.f64 120.0
+    %h24:f64 = const.f64 24.0
+    %lt:i64 = str.ptr @lbl_text
+    %lbl:i64 = call @app::app_label_create(%x8, %x8, %w120, %h24, %lt)
+    call.void @app::app_control_set_font(%lbl, %f_mdig)
+    %align_center:i64 = const.i64 1
+    call.void @app::app_control_set_alignment(%lbl, %align_center)
+    call.void @app::app_textfield_set_text_color(%lbl, %c_srgb)
+
+    %s_fn_p:i64 = str.ptr @sel_font
+    %got_font:i64 = call @objc::objc_call0(%lbl, %s_fn_p)
+    %got_fps_f:f64 = call @objc::objc_msg_f64_0(%got_font, %sel_ps)
+    %got_fps:i64 = f64.to_i64 %got_fps_f
+
+    %s_al_p:i64 = str.ptr @sel_alignment
+    %got_align:i64 = call @objc::objc_call0(%lbl, %s_al_p)
+
+    %s_tc_p:i64 = str.ptr @sel_text_color
+    %got_tc:i64 = call @objc::objc_call0(%lbl, %s_tc_p)
+    %tc_r_f:f64 = call @objc::objc_msg_f64_0(%got_tc, %sel_red)
+    %tc_r_pct:i64 = call @f64_pct(%tc_r_f)
+
+    # 4. Context menu helpers & view setMenu:
+    %menu:i64 = call @app::app_menu_create()
+    %t_top:i64 = str.ptr @mi_top
+    %act_ord:i64 = str.ptr @sel_order
+    %mi1:i64 = call @app::app_menu_add_item(%menu, %t_top, %win, %act_ord, %z)
+    %c1:i64 = const.i64 1
+    call.void @app::app_menu_item_set_state(%mi1, %c1)
+    call.void @app::app_menu_add_separator(%menu)
+    %t_quit:i64 = str.ptr @mi_quit
+    %kq:i64 = str.ptr @key_q
+    %mi2:i64 = call @app::app_menu_add_item(%menu, %t_quit, %z, %z, %kq)
+
+    %s_st_p:i64 = str.ptr @sel_state
+    %got_state:i64 = call @objc::objc_call0(%mi1, %s_st_p)
+    %s_ni_p:i64 = str.ptr @sel_num_items
+    %got_nitems:i64 = call @objc::objc_call0(%menu, %s_ni_p)
+
+    %cv:i64 = call @app::app_window_content_view(%win)
+    call.void @app::app_view_set_menu(%cv, %menu)
+    %s_mn_p:i64 = str.ptr @sel_menu
+    %got_menu:i64 = call @objc::objc_call0(%cv, %s_mn_p)
+    %menu_eq:bool = eq.i64 %got_menu %menu
+
+    # 5. app_screen_frame (null-guard zero rect + live screen if present)
+    %sf_null:i64 = stack.alloc.struct @cg::CGRect
+    call.sret @cg::CGRect %sf_null @app::app_screen_frame(%z)
+    %sf_nw:f64 = call @cg::cg_rect_width(%sf_null)
+    %sf_nw_z:bool = eq.f64 %sf_nw %f0
+
+    %scr:i64 = call @app::app_screen_main()
+    %sf_live:i64 = stack.alloc.struct @cg::CGRect
+    %has_scr:bool = ne.i64 %scr %z
+    cbr %has_scr @chk_scr @scr_ok(%tbool)
+  block @chk_scr
+    call.sret @cg::CGRect %sf_live @app::app_screen_frame(%scr)
+    %sw:f64 = call @cg::cg_rect_width(%sf_live)
+    %sh:f64 = call @cg::cg_rect_height(%sf_live)
+    %sw_pos:bool = gt.f64 %sw %f0
+    %sh_pos:bool = gt.f64 %sh %f0
+    %s_both:bool = and.bool %sw_pos %sh_pos
+    br @scr_ok(%s_both)
+
+  block @scr_ok(%scr_pass:bool)
+    # 6. app_graphics_current_cgcontext (0 outside, exact CGContext inside pushed NSGraphicsContext)
+    %cg_before:i64 = call @app::app_graphics_current_cgcontext()
+    %cg_b_z:bool = eq.i64 %cg_before %z
+
+    %cs:i64 = call @cg::CGColorSpaceCreateDeviceRGB()
+    %c16:i64 = const.i64 16
+    %c8:i64 = const.i64 8
+    %c64:i64 = const.i64 64
+    %binfo:i64 = const.i64 2
+    %bm_ctx:i64 = call @cg::CGBitmapContextCreate(%z, %c16, %c16, %c8, %c64, %cs, %binfo)
+
+    %cn_gc:i64 = str.ptr @cls_nsgfxctx
+    %cls_gc:i64 = call @objc::objc_getClass(%cn_gc)
+    %s_sgs:i64 = str.ptr @sel_save_gs
+    call.void @objc::objc_call_void0(%cls_gc, %s_sgs)
+    %s_wcg_p:i64 = str.ptr @sel_gc_with_cg
+    %sel_wcg:i64 = call @objc::sel_registerName(%s_wcg_p)
+    %ns_gc:i64 = call @msg_ptr_bool(%cls_gc, %sel_wcg, %bm_ctx, %fbool)
+    %s_scc:i64 = str.ptr @sel_set_curr_ctx
+    call.void @objc::objc_call_void1(%cls_gc, %s_scc, %ns_gc)
+
+    %cg_inside:i64 = call @app::app_graphics_current_cgcontext()
+    %cg_match:bool = eq.i64 %cg_inside %bm_ctx
+
+    %s_rgs:i64 = str.ptr @sel_restore_gs
+    call.void @objc::objc_call_void0(%cls_gc, %s_rgs)
+    %cg_after:i64 = call @app::app_graphics_current_cgcontext()
+    %cg_a_z:bool = eq.i64 %cg_after %z
+
+    call.void @cg::CGContextRelease(%bm_ctx)
+    call.void @cg::CGColorSpaceRelease(%cs)
+
+    # 7. Null-guard safety checks (must not crash)
+    call.void @app::app_window_set_movable_by_background(%z, %tbool)
+    call.void @app::app_window_set_background_color(%z, %z)
+    call.void @app::app_control_set_font(%z, %z)
+    call.void @app::app_control_set_alignment(%z, %c1)
+    call.void @app::app_textfield_set_text_color(%z, %z)
+    %mi_nil:i64 = call @app::app_menu_add_item(%z, %z, %z, %z, %z)
+    %mi_nil_z:bool = eq.i64 %mi_nil %z
+    call.void @app::app_menu_add_separator(%z)
+    call.void @app::app_menu_item_set_state(%z, %c1)
+    call.void @app::app_view_set_menu(%z, %z)
+
+    %i_mon:i64 = call @b2i(%mov_on)
+    %i_moff:i64 = call @b2i(%mov_off)
+    %i_meq:i64 = call @b2i(%menu_eq)
+    %i_sfnz:i64 = call @b2i(%sf_nw_z)
+    %i_scr:i64 = call @b2i(%scr_pass)
+    %i_cgb:i64 = call @b2i(%cg_b_z)
+    %i_cgm:i64 = call @b2i(%cg_match)
+    %i_cga:i64 = call @b2i(%cg_a_z)
+    %i_minz:i64 = call @b2i(%mi_nil_z)
+
+    io.write_i64 %red_pct
+    io.write_str @sep
+    io.write_i64 %alp_pct
+    io.write_str @sep
+    io.write_i64 %clr_a_pct
+    io.write_str @sep
+    io.write_i64 %ps1
+    io.write_str @sep
+    io.write_i64 %ps2
+    io.write_str @sep
+    io.write_i64 %ps3
+    io.write_str @sep
+    io.write_i64 %i_mon
+    io.write_str @sep
+    io.write_i64 %i_moff
+    io.write_str @sep
+    io.write_i64 %bg_a_pct
+    io.write_str @sep
+    io.write_i64 %got_fps
+    io.write_str @sep
+    io.write_i64 %got_align
+    io.write_str @sep
+    io.write_i64 %tc_r_pct
+    io.write_str @sep
+    io.write_i64 %got_state
+    io.write_str @sep
+    io.write_i64 %got_nitems
+    io.write_str @sep
+    io.write_i64 %i_meq
+    io.write_str @sep
+    io.write_i64 %i_sfnz
+    io.write_str @sep
+    io.write_i64 %i_scr
+    io.write_str @sep
+    io.write_i64 %i_cgb
+    io.write_str @sep
+    io.write_i64 %i_cgm
+    io.write_str @sep
+    io.write_i64 %i_cga
+    io.write_str @sep
+    io.write_i64 %i_minz
+    io.write_nl
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end
+"##;
+
+    let src_path = dir.join("p33.linc");
+    fs::write(&src_path, src).expect("write p33.linc");
+    let prog = frontend::load_program_from_file(&src_path).expect("load p33.linc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "p33 diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "p33 opt diags: {:?}", opt_rep.diagnostics);
+
+    let expected = "25|50|0|14|46|12|1|0|50|46|1|25|1|3|1|1|1|1|1|1|1\n";
+
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile p33");
+        let bin = dir.join(format!("p33_bin_{}", tag));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho p33");
+        let (code, out, err) =
+            run_native_binary_full(&bin, &[], &[]).expect("run p33");
+        assert_eq!(code, 0, "p33 exit != 0 ({}); stdout={} stderr={}", tag, out, err);
+        assert_eq!(out, expected, "p33 output mismatch ({})", tag);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

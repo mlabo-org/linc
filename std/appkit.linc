@@ -118,6 +118,8 @@ const @sel_sep_item:str = "separatorItem"
 const @sel_set_state:str = "setState:"
 const @sel_current_ctx:str = "currentContext"
 const @sel_cg_context:str = "CGContext"
+const @sel_set_min_size:str = "setMinSize:"
+const @sel_set_autoresizing:str = "setAutoresizingMask:"
 
 const @pb_type_utf8:str = "public.utf8-plain-text"
 
@@ -146,6 +148,7 @@ extern "/usr/lib/libobjc.A.dylib" fn @msg_f64_0(%recv:i64, %sel:i64) -> f64 as "
 extern "/usr/lib/libobjc.A.dylib" fn @msg_ret_rect(%recv:i64, %sel:i64) -> val(@cg::CGRect) as "_objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" fn @msg_ret_point(%recv:i64, %sel:i64) -> val(@cg::CGPoint) as "_objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" fn @msg_void_point(%recv:i64, %sel:i64, %pt:val(@cg::CGPoint)) -> void as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @msg_void_size(%recv:i64, %sel:i64, %sz:val(@cg::CGSize)) -> void as "_objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" fn @msg_void_rect_bool(%recv:i64, %sel:i64, %rect:val(@cg::CGRect), %disp:bool) -> void as "_objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" fn @msg_sched_timer(%cls:i64, %sel:i64, %interval:f64, %target:i64, %cb_sel:i64, %user_info:i64, %repeats:bool) -> i64 as "_objc_msgSend"
 extern "/usr/lib/libobjc.A.dylib" fn @msg_init_rect(%recv:i64, %sel:i64, %rect:val(@cg::CGRect)) -> i64 as "_objc_msgSend"
@@ -1457,4 +1460,35 @@ pub fn @app_graphics_current_cgcontext() -> i64 eff[io]
     ret.i64 %cg
   block @ret_nil
     ret.i64 %z
+end
+
+pub fn @app_window_set_min_size(%win:i64, %w:f64, %h:f64) -> void eff[io]
+  block @entry
+    %sz:i64 = stack.alloc.struct @cg::CGSize
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %win %z
+    cbr %ok @set @done
+  block @set
+    field.store @cg::CGSize.width %sz %w
+    field.store @cg::CGSize.height %sz %h
+    %sn:i64 = str.ptr @sel_set_min_size
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @msg_void_size(%win, %sel, %sz)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @app_view_set_autoresizing(%view:i64, %mask:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %view %z
+    cbr %ok @set @done
+  block @set
+    %sn:i64 = str.ptr @sel_set_autoresizing
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.void @objc::objc_msg_void1(%view, %sel, %mask)
+    br @done
+  block @done
+    ret.void
 end

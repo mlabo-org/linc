@@ -2660,3 +2660,340 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_phase34_webkit_dir_scheme_autoplay_and_appkit_sizing_native() {
+    use std::os::unix::fs::symlink;
+
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_p34_wk_app_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let dir_a = dir.join("site_a");
+    let dir_b = dir.join("site_b");
+    fs::create_dir_all(&dir_a).expect("mkdir site_a");
+    fs::create_dir_all(&dir_b).expect("mkdir site_b");
+
+    let secret_outside = dir.join("outside_secret.txt");
+    fs::write(&secret_outside, "TOP_SECRET").expect("write outside_secret");
+    symlink(&secret_outside, dir_a.join("escape_link.txt")).expect("symlink outside_secret");
+
+    // Populate site_a with index.html, ES module chain (mod.mjs -> sub.js), JSON, WASM, M4A, WOFF2, WEBP
+    fs::write(
+        dir_a.join("index.html"),
+        r#"<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module" src="/mod.mjs"></script></body></html>"#,
+    )
+    .expect("write site_a/index.html");
+    fs::write(
+        dir_a.join("sub.js"),
+        "export const TAG = 'esm_ok';\n",
+    )
+    .expect("write site_a/sub.js");
+    fs::write(
+        dir_a.join("data.json"),
+        r#"{"tiles":136}"#,
+    )
+    .expect("write site_a/data.json");
+    fs::write(dir_a.join("mod.wasm"), [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
+        .expect("write site_a/mod.wasm");
+    fs::write(dir_a.join("clip.m4a"), b"m4a").expect("write site_a/clip.m4a");
+    fs::write(dir_a.join("ui.woff2"), b"w2").expect("write site_a/ui.woff2");
+    fs::write(dir_a.join("tile.webp"), b"wp").expect("write site_a/tile.webp");
+    fs::write(dir_a.join("foo..bar.txt"), b"dots").expect("write site_a/foo..bar.txt");
+
+    // Populate site_b on a second custom scheme to prove per-handler associated-object root isolation
+    fs::write(dir_b.join("info.json"), r#"{"room":"east"}"#).expect("write site_b/info.json");
+
+    fs::write(
+        dir_a.join("mod.mjs"),
+        r#"import { TAG } from './sub.js';
+async function checkStatus(url) {
+  try {
+    const r = await fetch(url);
+    return String(r.status);
+  } catch (_) {
+    return 'ERR';
+  }
+}
+(async () => {
+  try {
+    const rJson = await fetch('/data.json');
+    const j = await rJson.json();
+    const ctJson = rJson.headers.get('content-type') || '';
+    const cors = rJson.headers.get('access-control-allow-origin') || '';
+    const cc = rJson.headers.get('cache-control') || '';
+    const rWasm = await fetch('/mod.wasm');
+    const rM4a = await fetch('/clip.m4a');
+    const rWoff = await fetch('/ui.woff2');
+    const rWebp = await fetch('/tile.webp');
+    const rSiteB = await fetch('lincb://peer/info.json');
+    const jB = await rSiteB.json();
+    const st404 = await checkStatus('/no_such_file.png');
+    const stSym = await checkStatus('/escape_link.txt');
+    const stDot = await checkStatus('/foo..bar.txt');
+    const report = [
+      TAG,
+      j.tiles,
+      ctJson,
+      cors,
+      cc,
+      rWasm.headers.get('content-type'),
+      rM4a.headers.get('content-type'),
+      rWoff.headers.get('content-type'),
+      rWebp.headers.get('content-type'),
+      jB.room,
+      st404,
+      stSym,
+      stDot,
+    ].join('|');
+    window.webkit.messageHandlers.probe.postMessage(report);
+  } catch (e) {
+    window.webkit.messageHandlers.probe.postMessage('JS_EXC:' + String(e));
+  }
+})();
+"#,
+    )
+    .expect("write site_a/mod.mjs");
+
+    let src = format!(
+        r#"module p34_wk_app_test
+
+import "std/appkit.linc" as app
+import "std/cg.linc" as cg
+import "std/objc.linc" as objc
+import "std/sys.linc" as sys
+import "std/webkit.linc" as wk
+
+static @g_done:bytes[8]
+static @g_msg_buf:bytes[512]
+static @g_msg_len:bytes[8]
+
+const @dir_a:str = "{}"
+const @dir_b:str = "{}"
+const @sch_http:str = "http"
+const @sch_a:str = "linca"
+const @sch_b:str = "lincb"
+const @boot_url:str = "linca://app/"
+const @handler_cls:str = "P34ProbeMsgHandler"
+const @handler_name:str = "probe"
+const @win_title:str = "P34Offscreen"
+const @cls_nsrunloop:str = "NSRunLoop"
+const @cls_nsdate:str = "NSDate"
+const @sel_curr_rl:str = "currentRunLoop"
+const @sel_date_since_now:str = "dateWithTimeIntervalSinceNow:"
+const @sel_run_until:str = "runUntilDate:"
+const @sel_media_types:str = "mediaTypesRequiringUserActionForPlayback"
+const @sel_min_size:str = "minSize"
+const @sel_autoresizing:str = "autoresizingMask"
+const @sel_alloc:str = "alloc"
+const @sel_init:str = "init"
+const @sep:str = "|"
+
+extern "/usr/lib/libobjc.A.dylib" fn @msg_ret_size(%recv:i64, %sel:i64) -> val(@cg::CGSize) as "_objc_msgSend"
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @on_script_msg(%self:i64, %cmd:i64, %ucc:i64, %msg:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %cap:i64 = const.i64 511
+    %u8:i64 = call @wk::wk_message_body_utf8(%msg)
+    %ok:bool = ne.i64 %u8 %z
+    cbr %ok @copy @mark_done
+  block @copy
+    %n0:i64 = mem.cstr_len %u8
+    %gt:bool = gt.i64 %n0 %cap
+    %n:i64 = select.i64 %gt %cap %n0
+    %dst:i64 = static.ptr @g_msg_buf
+    %mc:i64 = call @sys::c_memcpy(%dst, %u8, %n)
+    mem.store.u8 %dst %n %z
+    %lp:i64 = static.ptr @g_msg_len
+    mem.store.i64 %lp %z %n
+    br @mark_done
+  block @mark_done
+    %dp:i64 = static.ptr @g_done
+    mem.store.i64 %dp %z %c1
+    ret.void
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %frame:i64 = stack.alloc.struct @cg::CGRect
+    %got_min:i64 = stack.alloc.struct @cg::CGSize
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c15:i64 = const.i64 15
+    %c18:i64 = const.i64 18
+    %c400:i64 = const.i64 400
+    %f0:f64 = const.f64 0.0
+    %fw:f64 = const.f64 800.0
+    %fh:f64 = const.f64 600.0
+    %min_w:f64 = const.f64 980.0
+    %min_h:f64 = const.f64 680.0
+    %dt:f64 = const.f64 0.01
+
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %app_obj:i64 = call @app::app_shared()
+
+    # Null-guard smoke checks
+    %da_p:i64 = str.ptr @dir_a
+    %db_p:i64 = str.ptr @dir_b
+    %sa_p:i64 = str.ptr @sch_a
+    %sb_p:i64 = str.ptr @sch_b
+    %sh_p:i64 = str.ptr @sch_http
+    %ng1:bool = call @wk::wk_config_set_dir_scheme_handler(%z, %sa_p, %da_p)
+    call.void @wk::wk_config_allow_media_autoplay(%z)
+    %ng2:i64 = call @wk::wk_load_url(%z, %sa_p)
+    call.void @app::app_window_set_min_size(%z, %min_w, %min_h)
+    call.void @app::app_view_set_autoresizing(%z, %c18)
+
+    %cfg:i64 = call @wk::wk_config_create()
+    # Builtin scheme ("http") must return false without throwing
+    %ok_http:bool = call @wk::wk_config_set_dir_scheme_handler(%cfg, %sh_p, %da_p)
+    # Register two distinct schemes on the same config
+    %ok_a:bool = call @wk::wk_config_set_dir_scheme_handler(%cfg, %sa_p, %da_p)
+    # Duplicate scheme registration on same config must return false without throwing
+    %ok_dup:bool = call @wk::wk_config_set_dir_scheme_handler(%cfg, %sa_p, %da_p)
+    %ok_b:bool = call @wk::wk_config_set_dir_scheme_handler(%cfg, %sb_p, %db_p)
+
+    call.void @wk::wk_config_allow_media_autoplay(%cfg)
+    %smt_p:i64 = str.ptr @sel_media_types
+    %media_types:i64 = call @objc::objc_call0(%cfg, %smt_p)
+
+    # Register script message handler for async completion
+    %hcls_p:i64 = str.ptr @handler_cls
+    %imp_msg:i64 = fn.ptr @on_script_msg
+    %hcls:i64 = call @wk::wk_register_script_handler_class(%hcls_p, %imp_msg)
+    %hobj:i64 = call @objc::objc_alloc_init(%hcls_p)
+    %hname_p:i64 = str.ptr @handler_name
+    call.void @wk::wk_config_add_script_handler(%cfg, %hobj, %hname_p)
+
+    # Offscreen NSWindow (never ordered front or activated -> zero user focus steal)
+    %wt_p:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %fw, %fh, %c15, %wt_p)
+    call.void @app::app_window_set_min_size(%win, %min_w, %min_h)
+    %sms_p:i64 = str.ptr @sel_min_size
+    %sel_ms:i64 = call @objc::sel_registerName(%sms_p)
+    call.sret @cg::CGSize %got_min @msg_ret_size(%win, %sel_ms)
+    %gw:f64 = field.load @cg::CGSize.width %got_min
+    %gh:f64 = field.load @cg::CGSize.height %got_min
+    %gw_i:i64 = f64.to_i64 %gw
+    %gh_i:i64 = f64.to_i64 %gh
+
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %fw, %fh)
+    %wv:i64 = call @wk::wk_webview_create(%cfg, %frame)
+    call.void @app::app_view_set_autoresizing(%wv, %c18)
+    %sar_p:i64 = str.ptr @sel_autoresizing
+    %got_mask:i64 = call @objc::objc_call0(%wv, %sar_p)
+
+    call.void @app::app_window_set_content_view(%win, %wv)
+    %bu_p:i64 = str.ptr @boot_url
+    %nav:i64 = call @wk::wk_load_url(%wv, %bu_p)
+    %nav_ok:bool = ne.i64 %nav %z
+
+    %crl_p:i64 = str.ptr @cls_nsrunloop
+    %cls_rl:i64 = call @objc::objc_getClass(%crl_p)
+    %scrl_p:i64 = str.ptr @sel_curr_rl
+    %rl:i64 = call @objc::objc_call0(%cls_rl, %scrl_p)
+    %cdt_p:i64 = str.ptr @cls_nsdate
+    %cls_dt:i64 = call @objc::objc_getClass(%cdt_p)
+    %sds_p:i64 = str.ptr @sel_date_since_now
+    %sel_ds:i64 = call @objc::sel_registerName(%sds_p)
+    %sru_p:i64 = str.ptr @sel_run_until
+    %dp:i64 = static.ptr @g_done
+    br @spin(%z)
+
+  block @spin(%iter:i64)
+    %done_v:i64 = mem.load.i64 %dp %z
+    %is_done:bool = ne.i64 %done_v %z
+    cbr %is_done @finish @chk_timeout(%iter)
+  block @chk_timeout(%it:i64)
+    %timed_out:bool = ge.i64 %it %c400
+    cbr %timed_out @finish @pump(%it)
+  block @pump(%it2:i64)
+    %step_pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %until:i64 = call @objc::objc_msg_f64_1(%cls_dt, %sel_ds, %dt)
+    call.void @objc::objc_call_void1(%rl, %sru_p, %until)
+    call.void @objc::objc_autoreleasePoolPop(%step_pool)
+    %nit:i64 = add.i64 %it2 %c1
+    br @spin(%nit)
+
+  block @finish
+    %i_ng1:i64 = call @b2i(%ng1)
+    %i_http:i64 = call @b2i(%ok_http)
+    %i_a:i64 = call @b2i(%ok_a)
+    %i_dup:i64 = call @b2i(%ok_dup)
+    %i_b:i64 = call @b2i(%ok_b)
+    %i_nav:i64 = call @b2i(%nav_ok)
+
+    io.write_i64 %i_ng1
+    io.write_str @sep
+    io.write_i64 %ng2
+    io.write_str @sep
+    io.write_i64 %i_http
+    io.write_str @sep
+    io.write_i64 %i_a
+    io.write_str @sep
+    io.write_i64 %i_dup
+    io.write_str @sep
+    io.write_i64 %i_b
+    io.write_str @sep
+    io.write_i64 %media_types
+    io.write_str @sep
+    io.write_i64 %gw_i
+    io.write_str @sep
+    io.write_i64 %gh_i
+    io.write_str @sep
+    io.write_i64 %got_mask
+    io.write_str @sep
+    io.write_i64 %i_nav
+    io.write_nl
+
+    %mp:i64 = static.ptr @g_msg_buf
+    %lp:i64 = static.ptr @g_msg_len
+    %mlen:i64 = mem.load.i64 %lp %z
+    io.write_buf %mp %mlen
+    io.write_nl
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end
+"#,
+        dir_a.display(),
+        dir_b.display()
+    );
+
+    let src_path = dir.join("p34.linc");
+    fs::write(&src_path, &src).expect("write p34.linc");
+    let prog = frontend::load_program_from_file(&src_path).expect("load p34.linc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "p34 diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "p34 opt diags: {:?}", opt_rep.diagnostics);
+
+    let expected = concat!(
+        "0|0|0|1|0|1|0|980|680|18|1\n",
+        "esm_ok|136|application/json; charset=utf-8|*|no-cache|application/wasm|audio/mp4|font/woff2|image/webp|east|404|403|403\n"
+    );
+
+    for (tag, p) in [("opt", &opt_prog), ("noopt", &prog)] {
+        let img = arm64::compile_program(p).expect("compile p34");
+        let bin = dir.join(format!("p34_bin_{}", tag));
+        macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+            .expect("macho p34");
+        let (code, out, err) =
+            run_native_binary_full(&bin, &[], &[]).expect("run p34");
+        assert_eq!(code, 0, "p34 exit != 0 ({}); stdout={} stderr={}", tag, out, err);
+        assert_eq!(out, expected, "p34 output mismatch ({})", tag);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -31,7 +31,7 @@ pub extern weak "/usr/lib/libOptional.dylib" static @opt_sym:i64 as "_opt_sym"
 ```
 
 - **Qualified symbols**: Unqualified `@name` resolves in the current module; `@alias::name` resolves a `pub` symbol in the module imported `as alias`. Imports are strictly file-local and non-transitive.
-- **Canonical ordering**: `linc canon <file.linc>` formats a file idempotently (`canon(canon(x)) == canon(x)`).
+- **Canonical ordering**: `linc canon [--write|-w] <file.linc>` formats a file idempotently (`canon(canon(x)) == canon(x)`), printing to `stdout` by default or updating `<file.linc>` atomically in place with `--write` / `-w`.
 
 ---
 

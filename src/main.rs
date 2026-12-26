@@ -198,7 +198,7 @@ fn print_usage() {
          \n\
          USAGE:\n\
            linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]\n\
-           linc canon <file.linc>\n\
+           linc canon [--write|-w] <file.linc>\n\
            linc run <target> [--stdin <path>] [-- <args...>]\n\
            linc build <target> -o <out_binary> [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]\n\
            linc verify <target> [-o <out_binary>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]\n\
@@ -449,18 +449,81 @@ fn cmd_check(args: &[String]) -> i32 {
     if ok { 0 } else { 1 }
 }
 
-fn cmd_canon(args: &[String]) -> i32 {
-    if args.is_empty() {
-        eprintln!("usage: linc canon <file.linc>");
-        return 2;
+fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let dest = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let orig_perms = fs::metadata(&dest).ok().map(|m| m.permissions());
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| "invalid target file path".to_string())?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp_path = parent.join(format!("{}.{}.linc.tmp", fname, process::id()));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp_path)
+            .map_err(|e| e.to_string())?;
+        f.write_all(bytes).map_err(|e| e.to_string())?;
+        f.flush().map_err(|e| e.to_string())?;
+        if let Some(perms) = orig_perms {
+            fs::set_permissions(&tmp_path, perms).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
     }
-    let src = match read_source(&args[0]) {
+
+    if let Err(e) = fs::rename(&tmp_path, &dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn cmd_canon(args: &[String]) -> i32 {
+    let mut write_in_place = false;
+    let mut path_opt: Option<&str> = None;
+    for a in args {
+        match a.as_str() {
+            "--write" | "-w" => write_in_place = true,
+            s if !s.starts_with('-') && path_opt.is_none() => path_opt = Some(s),
+            other => {
+                eprintln!("unknown flag or extra argument `{}`", other);
+                eprintln!("usage: linc canon [--write|-w] <file.linc>");
+                return 2;
+            }
+        }
+    }
+    let Some(target) = path_opt else {
+        eprintln!("usage: linc canon [--write|-w] <file.linc>");
+        return 2;
+    };
+    let src = match read_source(target) {
         Ok(s) => s,
         Err(c) => return c,
     };
     match frontend::parse_program(&src) {
         Ok(prog) => {
-            print!("{}", frontend::format_canonical(&prog));
+            let formatted = frontend::format_canonical(&prog);
+            if write_in_place {
+                if let Err(e) = write_file_atomic(Path::new(target), formatted.as_bytes()) {
+                    eprintln!("failed to write `{}`: {}", target, e);
+                    return 2;
+                }
+            } else {
+                print!("{}", formatted);
+            }
             0
         }
         Err(diags) => {

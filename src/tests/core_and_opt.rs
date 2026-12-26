@@ -1544,3 +1544,92 @@ end
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_parse_val_struct_ssa_fix_hint_and_canon_write() {
+    // 1. Writing `val(@cg::CGRect)` or `@cg::CGRect` as an SSA value type gives an actionable fix_hint.
+    let bad_val_ty = r#"module bad_ssa_val
+fn @demo() -> i64 eff[io]
+  block @entry
+    %r:val(@cg::CGRect) = const.i64 0
+    ret.i64 %r
+end
+"#;
+    let err1 = frontend::parse_program(bad_val_ty).expect_err("expected E_PARSE on val(@cg::CGRect)");
+    assert_eq!(err1[0].code, "E_PARSE");
+    assert!(err1[0].message.contains("unknown type `val(@cg::CGRect)`"), "got: {}", err1[0].message);
+    assert!(
+        err1[0].fix_hint.contains("signature-only")
+            && err1[0].fix_hint.contains("stack.alloc.struct @cg::CGRect")
+            && err1[0].fix_hint.contains("call.sret @cg::CGRect"),
+        "expected actionable val(@Struct) fix_hint, got: {}",
+        err1[0].fix_hint
+    );
+
+    let bad_blk_param = r#"module bad_blk_val
+fn @demo() -> void eff[pure]
+  block @entry
+    br @next
+  block @next(%p:@MyRect)
+    ret.void
+end
+"#;
+    let err2 = frontend::parse_program(bad_blk_param).expect_err("expected E_PARSE on @MyRect");
+    assert_eq!(err2[0].code, "E_PARSE");
+    assert!(
+        err2[0].fix_hint.contains("stack.alloc.struct @MyRect"),
+        "expected @MyRect hint, got: {}",
+        err2[0].fix_hint
+    );
+
+    // Ordinary unknown SSA type keeps concise standard hint.
+    let bad_plain = "module m\nfn @f() -> void eff[pure]\n  block @entry\n    %x:bogus = const.i64 1\n    ret.void\nend\n";
+    let err3 = frontend::parse_program(bad_plain).expect_err("expected E_PARSE on bogus");
+    assert_eq!(
+        err3[0].fix_hint,
+        "Supported SSA types are `i64`, `f32`, `f64`, `bool`, `v128`, and `void`."
+    );
+
+    // 2. `linc canon --write` / `-w` formats atomically in-place and never truncates invalid files.
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_canon_write_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir canon_write");
+
+    let target = dir.join("sample.linc");
+    let unformatted = "# leading comment\nmodule   sample_mod\n\n\nfn @main() -> i64 eff[pure]\n  block @entry\n      %z:i64 = const.i64 0\n      ret.i64 %z\nend\n";
+    fs::write(&target, unformatted).expect("write unformatted");
+
+    let rc = crate::cmd_canon(&["--write".to_string(), target.to_str().unwrap().to_string()]);
+    assert_eq!(rc, 0, "cmd_canon --write failed");
+    let after1 = fs::read_to_string(&target).expect("read after --write");
+    let expected = "module sample_mod\n\nfn @main() -> i64 eff[pure]\n  block @entry\n    %z:i64 = const.i64 0\n    ret.i64 %z\nend\n";
+    assert_eq!(after1, expected);
+
+    // Verify no leftover *.linc.tmp files remain in directory
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .expect("read_dir")
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".linc.tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover tmp files: {:?}", leftovers);
+
+    // `-w` after path is idempotent
+    let rc2 = crate::cmd_canon(&[target.to_str().unwrap().to_string(), "-w".to_string()]);
+    assert_eq!(rc2, 0, "cmd_canon <file> -w failed");
+    assert_eq!(fs::read_to_string(&target).expect("read after -w"), expected);
+
+    // Parse error with `--write` leaves original file untouched
+    let broken_path = dir.join("broken.linc");
+    let broken_src = "module broken\nfn @bad(\n";
+    fs::write(&broken_path, broken_src).expect("write broken");
+    let rc_bad = crate::cmd_canon(&["-w".to_string(), broken_path.to_str().unwrap().to_string()]);
+    assert_eq!(rc_bad, 1);
+    assert_eq!(
+        fs::read_to_string(&broken_path).expect("read broken"),
+        broken_src,
+        "broken file must not be modified on parse failure"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

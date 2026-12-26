@@ -2,14 +2,23 @@ module std_webkit
 
 import "std/objc.linc" as objc
 import "std/cg.linc" as cg
+import "std/result.linc" as res
 
-# Reusable macOS WebKit.framework / Foundation.framework bindings (`WKWebView`, `WKScriptMessageHandler`).
+# Reusable macOS WebKit.framework / Foundation.framework bindings (`WKWebView`, `WKScriptMessageHandler`, `WKURLSchemeHandler`).
 # All internal class/selector/type-encoding strings and raw `_objc_msgSend` wrappers stay private.
 
 const @cls_nsobject:str = "NSObject"
 const @cls_nsurl:str = "NSURL"
+const @cls_nsurlreq:str = "NSURLRequest"
+const @cls_nsdata:str = "NSData"
+const @cls_nshttpresp:str = "NSHTTPURLResponse"
+const @cls_nsfilemgr:str = "NSFileManager"
 const @cls_wk_config:str = "WKWebViewConfiguration"
 const @cls_wk_webview:str = "WKWebView"
+const @cls_dir_scheme_handler:str = "_LincWKDirSchemeHandler"
+
+const @assoc_key_root:str = "_linc_wk_dir_root"
+const @assoc_key_prefix:str = "_linc_wk_dir_prefix"
 
 const @sel_alloc:str = "alloc"
 const @sel_init:str = "init"
@@ -21,16 +30,97 @@ const @sel_description:str = "description"
 const @sel_init_frame_cfg:str = "initWithFrame:configuration:"
 const @sel_url_with_str:str = "URLWithString:"
 const @sel_file_url_with_path:str = "fileURLWithPath:"
+const @sel_req_with_url:str = "requestWithURL:"
+const @sel_load_req:str = "loadRequest:"
 const @sel_load_html:str = "loadHTMLString:baseURL:"
 const @sel_load_file_url:str = "loadFileURL:allowingReadAccessToURL:"
 const @sel_eval_js:str = "evaluateJavaScript:completionHandler:"
+const @sel_set_media_autoplay:str = "setMediaTypesRequiringUserActionForPlayback:"
+const @sel_handles_scheme:str = "handlesURLScheme:"
+const @sel_handler_for_scheme:str = "urlSchemeHandlerForURLScheme:"
+const @sel_set_scheme_handler:str = "setURLSchemeHandler:forURLScheme:"
+const @sel_start_task:str = "webView:startURLSchemeTask:"
+const @sel_stop_task:str = "webView:stopURLSchemeTask:"
+const @sel_request:str = "request"
+const @sel_url:str = "URL"
+const @sel_path:str = "path"
+const @sel_contains_str:str = "containsString:"
+const @sel_has_prefix:str = "hasPrefix:"
+const @sel_has_suffix:str = "hasSuffix:"
+const @sel_append_str:str = "stringByAppendingString:"
+const @sel_append_path:str = "stringByAppendingPathComponent:"
+const @sel_std_path:str = "stringByStandardizingPath"
+const @sel_resolve_symlinks:str = "stringByResolvingSymlinksInPath"
+const @sel_path_ext:str = "pathExtension"
+const @sel_lowercase:str = "lowercaseString"
+const @sel_len_bytes_enc:str = "lengthOfBytesUsingEncoding:"
+const @sel_default_mgr:str = "defaultManager"
+const @sel_file_exists_dir:str = "fileExistsAtPath:isDirectory:"
+const @sel_data_with_file:str = "dataWithContentsOfFile:"
+const @sel_init_http_resp:str = "initWithURL:statusCode:HTTPVersion:headerFields:"
+const @sel_did_recv_resp:str = "didReceiveResponse:"
+const @sel_did_recv_data:str = "didReceiveData:"
+const @sel_did_finish:str = "didFinish"
 
 const @enc_did_recv_msg:str = "v@:@@"
+const @enc_scheme_task:str = "v@:@@"
+
+const @str_slash:str = "/"
+const @str_dotdot:str = ".."
+const @str_default_file:str = "index.html"
+const @str_http_ver:str = "HTTP/1.1"
+const @hdr_content_type:str = "Content-Type"
+const @hdr_cors:str = "Access-Control-Allow-Origin"
+const @hdr_cors_val:str = "*"
+const @hdr_cache:str = "Cache-Control"
+const @hdr_cache_val:str = "no-cache"
+
+const @ext_html:str = "html"
+const @ext_htm:str = "htm"
+const @ext_js:str = "js"
+const @ext_mjs:str = "mjs"
+const @ext_css:str = "css"
+const @ext_json:str = "json"
+const @ext_svg:str = "svg"
+const @ext_png:str = "png"
+const @ext_jpg:str = "jpg"
+const @ext_jpeg:str = "jpeg"
+const @ext_webp:str = "webp"
+const @ext_gif:str = "gif"
+const @ext_ico:str = "ico"
+const @ext_woff2:str = "woff2"
+const @ext_ttf:str = "ttf"
+const @ext_wav:str = "wav"
+const @ext_mp3:str = "mp3"
+const @ext_ogg:str = "ogg"
+const @ext_m4a:str = "m4a"
+const @ext_wasm:str = "wasm"
+
+const @mime_html:str = "text/html; charset=utf-8"
+const @mime_js:str = "text/javascript; charset=utf-8"
+const @mime_css:str = "text/css; charset=utf-8"
+const @mime_json:str = "application/json; charset=utf-8"
+const @mime_svg:str = "image/svg+xml"
+const @mime_png:str = "image/png"
+const @mime_jpg:str = "image/jpeg"
+const @mime_webp:str = "image/webp"
+const @mime_gif:str = "image/gif"
+const @mime_ico:str = "image/x-icon"
+const @mime_woff2:str = "font/woff2"
+const @mime_ttf:str = "font/ttf"
+const @mime_wav:str = "audio/wav"
+const @mime_mp3:str = "audio/mpeg"
+const @mime_ogg:str = "audio/ogg"
+const @mime_m4a:str = "audio/mp4"
+const @mime_wasm:str = "application/wasm"
+const @mime_bin:str = "application/octet-stream"
 
 # Private anchor ensuring WebKit.framework is linked whenever `std/webkit` is used.
 extern "/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit" static @wk_cls_anchor:i64 as "_OBJC_CLASS_$_WKWebView"
 
 extern "/usr/lib/libobjc.A.dylib" fn @msg_init_frame_cfg(%recv:i64, %sel:i64, %frame:val(@cg::CGRect), %cfg:i64) -> i64 as "_objc_msgSend"
+extern "/usr/lib/libobjc.A.dylib" fn @objc_setAssociatedObject(%obj:i64, %key:i64, %val:i64, %policy:i64) -> void as "_objc_setAssociatedObject"
+extern "/usr/lib/libobjc.A.dylib" fn @objc_getAssociatedObject(%obj:i64, %key:i64) -> i64 as "_objc_getAssociatedObject"
 
 fn @wk_webview_class() -> i64 eff[io]
   block @entry
@@ -290,4 +380,545 @@ pub fn @wk_eval_js(%wv:i64, %js_cstr:i64, %completion_block:i64) -> void eff[io]
     br @done
   block @done
     ret.void
+end
+
+pub fn @wk_config_allow_media_autoplay(%cfg:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %cfg %z
+    cbr %ok @set @done
+  block @set
+    %s_p:i64 = str.ptr @sel_set_media_autoplay
+    %sel:i64 = call @objc::sel_registerName(%s_p)
+    call.void @objc::objc_msg_void1(%cfg, %sel, %z)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @wk_load_url(%wv:i64, %url_cstr:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_wv:bool = ne.i64 %wv %z
+    %ok_u:bool = ne.i64 %url_cstr %z
+    %ok0:bool = and.bool %ok_wv %ok_u
+    cbr %ok0 @make_str @ret_nil
+  block @make_str
+    %ns_url:i64 = call @objc::objc_nsstring(%url_cstr)
+    %ok_ns:bool = ne.i64 %ns_url %z
+    cbr %ok_ns @get_url_cls @ret_nil
+  block @get_url_cls
+    %cu_p:i64 = str.ptr @cls_nsurl
+    %cls_u:i64 = call @objc::objc_getClass(%cu_p)
+    %ok_cu:bool = ne.i64 %cls_u %z
+    cbr %ok_cu @make_url @ret_nil
+  block @make_url
+    %su_p:i64 = str.ptr @sel_url_with_str
+    %sel_u:i64 = call @objc::sel_registerName(%su_p)
+    %url:i64 = call @objc::objc_msg1(%cls_u, %sel_u, %ns_url)
+    %ok_url:bool = ne.i64 %url %z
+    cbr %ok_url @get_req_cls @ret_nil
+  block @get_req_cls
+    %cr_p:i64 = str.ptr @cls_nsurlreq
+    %cls_r:i64 = call @objc::objc_getClass(%cr_p)
+    %ok_cr:bool = ne.i64 %cls_r %z
+    cbr %ok_cr @make_req @ret_nil
+  block @make_req
+    %sr_p:i64 = str.ptr @sel_req_with_url
+    %sel_r:i64 = call @objc::sel_registerName(%sr_p)
+    %req:i64 = call @objc::objc_msg1(%cls_r, %sel_r, %url)
+    %ok_req:bool = ne.i64 %req %z
+    cbr %ok_req @load @ret_nil
+  block @load
+    %sl_p:i64 = str.ptr @sel_load_req
+    %sel_l:i64 = call @objc::sel_registerName(%sl_p)
+    %nav:i64 = call @objc::objc_msg1(%wv, %sel_l, %req)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+fn @wk_mime_for_ext(%ext_ptr:i64, %ext_len:i64) -> i64 eff[io]
+  block @entry
+    %p_html:i64 = str.ptr @ext_html
+    %l_html:i64 = str.len @ext_html
+    %m_html:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_html, %l_html)
+    cbr %m_html @ret_html @chk_htm
+  block @chk_htm
+    %p_htm:i64 = str.ptr @ext_htm
+    %l_htm:i64 = str.len @ext_htm
+    %m_htm:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_htm, %l_htm)
+    cbr %m_htm @ret_html @chk_js
+  block @ret_html
+    %r_html:i64 = str.ptr @mime_html
+    ret.i64 %r_html
+  block @chk_js
+    %p_js:i64 = str.ptr @ext_js
+    %l_js:i64 = str.len @ext_js
+    %m_js:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_js, %l_js)
+    cbr %m_js @ret_js @chk_mjs
+  block @chk_mjs
+    %p_mjs:i64 = str.ptr @ext_mjs
+    %l_mjs:i64 = str.len @ext_mjs
+    %m_mjs:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_mjs, %l_mjs)
+    cbr %m_mjs @ret_js @chk_css
+  block @ret_js
+    %r_js:i64 = str.ptr @mime_js
+    ret.i64 %r_js
+  block @chk_css
+    %p_css:i64 = str.ptr @ext_css
+    %l_css:i64 = str.len @ext_css
+    %m_css:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_css, %l_css)
+    cbr %m_css @ret_css @chk_json
+  block @ret_css
+    %r_css:i64 = str.ptr @mime_css
+    ret.i64 %r_css
+  block @chk_json
+    %p_json:i64 = str.ptr @ext_json
+    %l_json:i64 = str.len @ext_json
+    %m_json:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_json, %l_json)
+    cbr %m_json @ret_json @chk_svg
+  block @ret_json
+    %r_json:i64 = str.ptr @mime_json
+    ret.i64 %r_json
+  block @chk_svg
+    %p_svg:i64 = str.ptr @ext_svg
+    %l_svg:i64 = str.len @ext_svg
+    %m_svg:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_svg, %l_svg)
+    cbr %m_svg @ret_svg @chk_png
+  block @ret_svg
+    %r_svg:i64 = str.ptr @mime_svg
+    ret.i64 %r_svg
+  block @chk_png
+    %p_png:i64 = str.ptr @ext_png
+    %l_png:i64 = str.len @ext_png
+    %m_png:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_png, %l_png)
+    cbr %m_png @ret_png @chk_jpg
+  block @ret_png
+    %r_png:i64 = str.ptr @mime_png
+    ret.i64 %r_png
+  block @chk_jpg
+    %p_jpg:i64 = str.ptr @ext_jpg
+    %l_jpg:i64 = str.len @ext_jpg
+    %m_jpg:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_jpg, %l_jpg)
+    cbr %m_jpg @ret_jpg @chk_jpeg
+  block @chk_jpeg
+    %p_jpeg:i64 = str.ptr @ext_jpeg
+    %l_jpeg:i64 = str.len @ext_jpeg
+    %m_jpeg:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_jpeg, %l_jpeg)
+    cbr %m_jpeg @ret_jpg @chk_webp
+  block @ret_jpg
+    %r_jpg:i64 = str.ptr @mime_jpg
+    ret.i64 %r_jpg
+  block @chk_webp
+    %p_webp:i64 = str.ptr @ext_webp
+    %l_webp:i64 = str.len @ext_webp
+    %m_webp:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_webp, %l_webp)
+    cbr %m_webp @ret_webp @chk_gif
+  block @ret_webp
+    %r_webp:i64 = str.ptr @mime_webp
+    ret.i64 %r_webp
+  block @chk_gif
+    %p_gif:i64 = str.ptr @ext_gif
+    %l_gif:i64 = str.len @ext_gif
+    %m_gif:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_gif, %l_gif)
+    cbr %m_gif @ret_gif @chk_ico
+  block @ret_gif
+    %r_gif:i64 = str.ptr @mime_gif
+    ret.i64 %r_gif
+  block @chk_ico
+    %p_ico:i64 = str.ptr @ext_ico
+    %l_ico:i64 = str.len @ext_ico
+    %m_ico:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_ico, %l_ico)
+    cbr %m_ico @ret_ico @chk_woff2
+  block @ret_ico
+    %r_ico:i64 = str.ptr @mime_ico
+    ret.i64 %r_ico
+  block @chk_woff2
+    %p_woff2:i64 = str.ptr @ext_woff2
+    %l_woff2:i64 = str.len @ext_woff2
+    %m_woff2:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_woff2, %l_woff2)
+    cbr %m_woff2 @ret_woff2 @chk_ttf
+  block @ret_woff2
+    %r_woff2:i64 = str.ptr @mime_woff2
+    ret.i64 %r_woff2
+  block @chk_ttf
+    %p_ttf:i64 = str.ptr @ext_ttf
+    %l_ttf:i64 = str.len @ext_ttf
+    %m_ttf:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_ttf, %l_ttf)
+    cbr %m_ttf @ret_ttf @chk_wav
+  block @ret_ttf
+    %r_ttf:i64 = str.ptr @mime_ttf
+    ret.i64 %r_ttf
+  block @chk_wav
+    %p_wav:i64 = str.ptr @ext_wav
+    %l_wav:i64 = str.len @ext_wav
+    %m_wav:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_wav, %l_wav)
+    cbr %m_wav @ret_wav @chk_mp3
+  block @ret_wav
+    %r_wav:i64 = str.ptr @mime_wav
+    ret.i64 %r_wav
+  block @chk_mp3
+    %p_mp3:i64 = str.ptr @ext_mp3
+    %l_mp3:i64 = str.len @ext_mp3
+    %m_mp3:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_mp3, %l_mp3)
+    cbr %m_mp3 @ret_mp3 @chk_ogg
+  block @ret_mp3
+    %r_mp3:i64 = str.ptr @mime_mp3
+    ret.i64 %r_mp3
+  block @chk_ogg
+    %p_ogg:i64 = str.ptr @ext_ogg
+    %l_ogg:i64 = str.len @ext_ogg
+    %m_ogg:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_ogg, %l_ogg)
+    cbr %m_ogg @ret_ogg @chk_m4a
+  block @ret_ogg
+    %r_ogg:i64 = str.ptr @mime_ogg
+    ret.i64 %r_ogg
+  block @chk_m4a
+    %p_m4a:i64 = str.ptr @ext_m4a
+    %l_m4a:i64 = str.len @ext_m4a
+    %m_m4a:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_m4a, %l_m4a)
+    cbr %m_m4a @ret_m4a @chk_wasm
+  block @ret_m4a
+    %r_m4a:i64 = str.ptr @mime_m4a
+    ret.i64 %r_m4a
+  block @chk_wasm
+    %p_wasm:i64 = str.ptr @ext_wasm
+    %l_wasm:i64 = str.len @ext_wasm
+    %m_wasm:bool = call @res::slice_eq(%ext_ptr, %ext_len, %p_wasm, %l_wasm)
+    cbr %m_wasm @ret_wasm @ret_bin
+  block @ret_wasm
+    %r_wasm:i64 = str.ptr @mime_wasm
+    ret.i64 %r_wasm
+  block @ret_bin
+    %r_bin:i64 = str.ptr @mime_bin
+    ret.i64 %r_bin
+end
+
+fn @wk_send_http_status(%task:i64, %url:i64, %status:i64, %mime_cstr:i64, %data:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hdrs:i64 = call @objc::objc_mdict_new()
+    %mime_ns:i64 = call @objc::objc_nsstring(%mime_cstr)
+    %k_ct:i64 = str.ptr @hdr_content_type
+    call.void @objc::objc_mdict_set_cstr_key(%hdrs, %k_ct, %mime_ns)
+    %v_cors_p:i64 = str.ptr @hdr_cors_val
+    %v_cors:i64 = call @objc::objc_nsstring(%v_cors_p)
+    %k_cors:i64 = str.ptr @hdr_cors
+    call.void @objc::objc_mdict_set_cstr_key(%hdrs, %k_cors, %v_cors)
+    %v_cc_p:i64 = str.ptr @hdr_cache_val
+    %v_cc:i64 = call @objc::objc_nsstring(%v_cc_p)
+    %k_cc:i64 = str.ptr @hdr_cache
+    call.void @objc::objc_mdict_set_cstr_key(%hdrs, %k_cc, %v_cc)
+    %hv_p:i64 = str.ptr @str_http_ver
+    %hv_ns:i64 = call @objc::objc_nsstring(%hv_p)
+    %cr_p:i64 = str.ptr @cls_nshttpresp
+    %cls_r:i64 = call @objc::objc_getClass(%cr_p)
+    %ok_cr:bool = ne.i64 %cls_r %z
+    cbr %ok_cr @alloc_resp @done
+  block @alloc_resp
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw_r:i64 = call @objc::objc_msg0(%cls_r, %sel_a)
+    %ok_raw:bool = ne.i64 %raw_r %z
+    cbr %ok_raw @init_resp @done
+  block @init_resp
+    %si_p:i64 = str.ptr @sel_init_http_resp
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %resp:i64 = call @objc::objc_msg4(%raw_r, %sel_i, %url, %status, %hv_ns, %hdrs)
+    %has_resp:bool = ne.i64 %resp %z
+    cbr %has_resp @deliver(%resp) @done
+  block @deliver(%r_obj:i64)
+    %sr_p:i64 = str.ptr @sel_did_recv_resp
+    call.void @objc::objc_call_void1(%task, %sr_p, %r_obj)
+    %has_data:bool = ne.i64 %data %z
+    cbr %has_data @send_body(%r_obj) @finish(%r_obj)
+  block @send_body(%r_obj2:i64)
+    %sd_p:i64 = str.ptr @sel_did_recv_data
+    call.void @objc::objc_call_void1(%task, %sd_p, %data)
+    br @finish(%r_obj2)
+  block @finish(%r_obj3:i64)
+    %sf_p:i64 = str.ptr @sel_did_finish
+    call.void @objc::objc_call_void0(%task, %sf_p)
+    call.void @objc::objc_release(%r_obj3)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @wk_dir_scheme_start(%self:i64, %cmd:i64, %wv:i64, %task:i64) -> void eff[io]
+  block @entry
+    %is_dir_slot:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c47:i64 = const.i64 47
+    %c200:i64 = const.i64 200
+    %c403:i64 = const.i64 403
+    %c404:i64 = const.i64 404
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %ok_s:bool = ne.i64 %self %z
+    %ok_t:bool = ne.i64 %task %z
+    %ok_st:bool = and.bool %ok_s %ok_t
+    cbr %ok_st @load_assoc @pop_done
+  block @load_assoc
+    %k_root:i64 = str.ptr @assoc_key_root
+    %base_ns:i64 = call @objc_getAssociatedObject(%self, %k_root)
+    %k_pfx:i64 = str.ptr @assoc_key_prefix
+    %pfx_ns:i64 = call @objc_getAssociatedObject(%self, %k_pfx)
+    %ok_b:bool = ne.i64 %base_ns %z
+    %ok_p:bool = ne.i64 %pfx_ns %z
+    %ok_bp:bool = and.bool %ok_b %ok_p
+    cbr %ok_bp @get_req(%base_ns, %pfx_ns) @pop_done
+  block @get_req(%b_ns:i64, %p_ns:i64)
+    %s_req:i64 = str.ptr @sel_request
+    %req:i64 = call @objc::objc_call0(%task, %s_req)
+    %ok_req:bool = ne.i64 %req %z
+    cbr %ok_req @get_url(%b_ns, %p_ns, %req) @pop_done
+  block @get_url(%b_ns2:i64, %p_ns2:i64, %req_obj:i64)
+    %s_url:i64 = str.ptr @sel_url
+    %url:i64 = call @objc::objc_call0(%req_obj, %s_url)
+    %has_url:bool = ne.i64 %url %z
+    cbr %has_url @get_path(%b_ns2, %p_ns2, %url) @pop_done
+  block @get_path(%root_ns:i64, %prefix_ns:i64, %req_url:i64)
+    %s_path:i64 = str.ptr @sel_path
+    %path_ns:i64 = call @objc::objc_call0(%req_url, %s_path)
+    %has_path:bool = ne.i64 %path_ns %z
+    cbr %has_path @check_dotdot @use_default_rel
+  block @check_dotdot
+    %dd_p:i64 = str.ptr @str_dotdot
+    %dd_ns:i64 = call @objc::objc_nsstring(%dd_p)
+    %sc_p:i64 = str.ptr @sel_contains_str
+    %sel_c:i64 = call @objc::sel_registerName(%sc_p)
+    %has_dd:bool = call @objc::objc_msg_bool1(%path_ns, %sel_c, %dd_ns)
+    cbr %has_dd @send_403 @check_utf8
+  block @check_utf8
+    %raw_u8:i64 = call @objc::objc_nsstring_utf8(%path_ns)
+    %has_u8:bool = ne.i64 %raw_u8 %z
+    cbr %has_u8 @check_nul(%raw_u8) @use_default_rel
+  block @check_nul(%u8_ptr:i64)
+    %cstr_len:i64 = mem.cstr_len %u8_ptr
+    %s_lbe:i64 = str.ptr @sel_len_bytes_enc
+    %byte_len:i64 = call @objc::objc_call1(%path_ns, %s_lbe, %c4)
+    %has_nul:bool = ne.i64 %cstr_len %byte_len
+    cbr %has_nul @send_403 @strip_slashes(%u8_ptr)
+  block @strip_slashes(%cur_p:i64)
+    %b0:i64 = mem.load.u8 %cur_p %z
+    %is_slash:bool = eq.i64 %b0 %c47
+    cbr %is_slash @adv_slash(%cur_p) @check_rel(%cur_p)
+  block @adv_slash(%sp:i64)
+    %np:i64 = add.i64 %sp %c1
+    br @strip_slashes(%np)
+  block @check_rel(%rel_ptr:i64)
+    %fb:i64 = mem.load.u8 %rel_ptr %z
+    %non_empty:bool = ne.i64 %fb %z
+    cbr %non_empty @build_cand(%rel_ptr) @use_default_rel
+  block @use_default_rel
+    %def_p:i64 = str.ptr @str_default_file
+    br @build_cand(%def_p)
+  block @build_cand(%rp:i64)
+    %rel_ns:i64 = call @objc::objc_nsstring(%rp)
+    %ok_rns:bool = ne.i64 %rel_ns %z
+    cbr %ok_rns @check_bounds(%rel_ns) @send_403
+  block @check_bounds(%rns:i64)
+    %s_app:i64 = str.ptr @sel_append_path
+    %cand_ns:i64 = call @objc::objc_call1(%root_ns, %s_app, %rns)
+    %s_std:i64 = str.ptr @sel_std_path
+    %std_ns:i64 = call @objc::objc_call0(%cand_ns, %s_std)
+    %s_hp:i64 = str.ptr @sel_has_prefix
+    %sel_hp:i64 = call @objc::sel_registerName(%s_hp)
+    %ok_std:bool = call @objc::objc_msg_bool1(%std_ns, %sel_hp, %prefix_ns)
+    cbr %ok_std @check_symlinks(%cand_ns, %sel_hp) @send_403
+  block @check_symlinks(%cns:i64, %shp:i64)
+    %s_res:i64 = str.ptr @sel_resolve_symlinks
+    %real_ns:i64 = call @objc::objc_call0(%cns, %s_res)
+    %ok_real:bool = call @objc::objc_msg_bool1(%real_ns, %shp, %prefix_ns)
+    cbr %ok_real @check_exists(%real_ns) @send_403
+  block @check_exists(%fns:i64)
+    mem.store.u8 %is_dir_slot %z %z
+    %cfm_p:i64 = str.ptr @cls_nsfilemgr
+    %cls_fm:i64 = call @objc::objc_getClass(%cfm_p)
+    %s_dm:i64 = str.ptr @sel_default_mgr
+    %fm:i64 = call @objc::objc_call0(%cls_fm, %s_dm)
+    %s_fed:i64 = str.ptr @sel_file_exists_dir
+    %sel_fed:i64 = call @objc::sel_registerName(%s_fed)
+    %exists:bool = call @objc::objc_msg_bool2(%fm, %sel_fed, %fns, %is_dir_slot)
+    cbr %exists @check_reg(%fns) @send_404
+  block @check_reg(%fns2:i64)
+    %is_dir_b:i64 = mem.load.u8 %is_dir_slot %z
+    %is_reg:bool = eq.i64 %is_dir_b %z
+    cbr %is_reg @read_data(%fns2) @send_404
+  block @read_data(%fns3:i64)
+    %cd_p:i64 = str.ptr @cls_nsdata
+    %cls_d:i64 = call @objc::objc_getClass(%cd_p)
+    %s_dwf:i64 = str.ptr @sel_data_with_file
+    %data:i64 = call @objc::objc_call1(%cls_d, %s_dwf, %fns3)
+    %found:bool = ne.i64 %data %z
+    cbr %found @extract_ext(%fns3, %data) @send_404
+  block @extract_ext(%fns4:i64, %f_data:i64)
+    %s_ext:i64 = str.ptr @sel_path_ext
+    %ext0:i64 = call @objc::objc_call0(%fns4, %s_ext)
+    %s_low:i64 = str.ptr @sel_lowercase
+    %ext_ns:i64 = call @objc::objc_call0(%ext0, %s_low)
+    %ext_u8:i64 = call @objc::objc_nsstring_utf8(%ext_ns)
+    %has_ext:bool = ne.i64 %ext_u8 %z
+    cbr %has_ext @resolve_mime(%ext_u8, %f_data) @fallback_mime(%f_data)
+  block @resolve_mime(%eu8:i64, %f_data2:i64)
+    %elen:i64 = mem.cstr_len %eu8
+    %mc:i64 = call @wk_mime_for_ext(%eu8, %elen)
+    br @send_200(%mc, %f_data2)
+  block @fallback_mime(%f_data3:i64)
+    %mb_def:i64 = str.ptr @mime_bin
+    br @send_200(%mb_def, %f_data3)
+  block @send_200(%mime_p:i64, %body_data:i64)
+    call.void @wk_send_http_status(%task, %req_url, %c200, %mime_p, %body_data)
+    br @pop_done
+  block @send_403
+    %mb_403:i64 = str.ptr @mime_bin
+    call.void @wk_send_http_status(%task, %req_url, %c403, %mb_403, %z)
+    br @pop_done
+  block @send_404
+    %mb_404:i64 = str.ptr @mime_bin
+    call.void @wk_send_http_status(%task, %req_url, %c404, %mb_404, %z)
+    br @pop_done
+  block @pop_done
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.void
+end
+
+fn @wk_dir_scheme_stop(%self:i64, %cmd:i64, %wv:i64, %task:i64) -> void eff[io]
+  block @entry
+    ret.void
+end
+
+fn @wk_dir_scheme_handler_class() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_dir_scheme_handler
+    %existing:i64 = call @objc::objc_getClass(%cn)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_cls(%existing) @find_super
+  block @find_super
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %ok_sup:bool = ne.i64 %sup %z
+    cbr %ok_sup @alloc_cls(%sup, %cn) @ret_cls(%z)
+  block @alloc_cls(%sup_cls:i64, %cls_name:i64)
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup_cls, %cls_name, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @add_methods(%cls) @probe_race(%cls_name)
+  block @probe_race(%cls_name2:i64)
+    %raced:i64 = call @objc::objc_getClass(%cls_name2)
+    br @ret_cls(%raced)
+  block @add_methods(%new_cls:i64)
+    %enc:i64 = str.ptr @enc_scheme_task
+    %s1_p:i64 = str.ptr @sel_start_task
+    %sel1:i64 = call @objc::sel_registerName(%s1_p)
+    %imp1:i64 = fn.ptr @wk_dir_scheme_start
+    %a1:bool = call @objc::class_addMethod(%new_cls, %sel1, %imp1, %enc)
+    %s2_p:i64 = str.ptr @sel_stop_task
+    %sel2:i64 = call @objc::sel_registerName(%s2_p)
+    %imp2:i64 = fn.ptr @wk_dir_scheme_stop
+    %a2:bool = call @objc::class_addMethod(%new_cls, %sel2, %imp2, %enc)
+    call.void @objc::objc_registerClassPair(%new_cls)
+    br @ret_cls(%new_cls)
+  block @ret_cls(%out:i64)
+    ret.i64 %out
+end
+
+pub fn @wk_config_set_dir_scheme_handler(%cfg:i64, %scheme_cstr:i64, %root_dir_cstr:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f_false:bool = const.bool false
+    %f_true:bool = const.bool true
+    %policy_copy:i64 = const.i64 771
+    %ok_cfg:bool = ne.i64 %cfg %z
+    %ok_sc:bool = ne.i64 %scheme_cstr %z
+    %ok_rd:bool = ne.i64 %root_dir_cstr %z
+    %ok01:bool = and.bool %ok_cfg %ok_sc
+    %ok0:bool = and.bool %ok01 %ok_rd
+    cbr %ok0 @chk_lens @ret_no_pool
+  block @ret_no_pool
+    ret.bool %f_false
+  block @chk_lens
+    %slen:i64 = mem.cstr_len %scheme_cstr
+    %rlen:i64 = mem.cstr_len %root_dir_cstr
+    %ok_sl:bool = gt.i64 %slen %z
+    %ok_rl:bool = gt.i64 %rlen %z
+    %ok_l:bool = and.bool %ok_sl %ok_rl
+    cbr %ok_l @enter_pool @ret_no_pool
+  block @enter_pool
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %ns_scheme:i64 = call @objc::objc_nsstring(%scheme_cstr)
+    %ok_ns:bool = ne.i64 %ns_scheme %z
+    cbr %ok_ns @chk_builtin(%ns_scheme) @fail_pool(%pool)
+  block @chk_builtin(%sch_ns:i64)
+    %wv_cls:i64 = call @wk_webview_class()
+    %ok_wvc:bool = ne.i64 %wv_cls %z
+    cbr %ok_wvc @ask_handles(%wv_cls, %sch_ns) @fail_pool(%pool)
+  block @ask_handles(%wvc:i64, %sch_ns2:i64)
+    %shs_p:i64 = str.ptr @sel_handles_scheme
+    %sel_hs:i64 = call @objc::sel_registerName(%shs_p)
+    %builtin:bool = call @objc::objc_msg_bool1(%wvc, %sel_hs, %sch_ns2)
+    cbr %builtin @fail_pool(%pool) @chk_dup(%sch_ns2)
+  block @chk_dup(%sch_ns3:i64)
+    %shf_p:i64 = str.ptr @sel_handler_for_scheme
+    %existing_h:i64 = call @objc::objc_call1(%cfg, %shf_p, %sch_ns3)
+    %has_dup:bool = ne.i64 %existing_h %z
+    cbr %has_dup @fail_pool(%pool) @resolve_root(%sch_ns3)
+  block @resolve_root(%sch_ns4:i64)
+    %furl:i64 = call @objc::objc_file_url(%root_dir_cstr)
+    %ok_fu:bool = ne.i64 %furl %z
+    cbr %ok_fu @extract_root_path(%sch_ns4, %furl) @fail_pool(%pool)
+  block @extract_root_path(%sch_ns5:i64, %fu:i64)
+    %s_path:i64 = str.ptr @sel_path
+    %abs_ns:i64 = call @objc::objc_call0(%fu, %s_path)
+    %ok_abs:bool = ne.i64 %abs_ns %z
+    cbr %ok_abs @canon_root(%sch_ns5, %abs_ns) @fail_pool(%pool)
+  block @canon_root(%sch_ns6:i64, %abs_p:i64)
+    %s_res:i64 = str.ptr @sel_resolve_symlinks
+    %base_ns:i64 = call @objc::objc_call0(%abs_p, %s_res)
+    %ok_base:bool = ne.i64 %base_ns %z
+    cbr %ok_base @make_prefix(%sch_ns6, %base_ns) @fail_pool(%pool)
+  block @make_prefix(%sch_ns7:i64, %b_ns:i64)
+    %sl_p:i64 = str.ptr @str_slash
+    %sl_ns:i64 = call @objc::objc_nsstring(%sl_p)
+    %shsuf_p:i64 = str.ptr @sel_has_suffix
+    %sel_hsuf:i64 = call @objc::sel_registerName(%shsuf_p)
+    %ends_sl:bool = call @objc::objc_msg_bool1(%b_ns, %sel_hsuf, %sl_ns)
+    cbr %ends_sl @have_prefix(%sch_ns7, %b_ns, %b_ns) @append_slash(%sch_ns7, %b_ns, %sl_ns)
+  block @append_slash(%sch_ns8:i64, %b_ns2:i64, %slash_ns:i64)
+    %s_aps:i64 = str.ptr @sel_append_str
+    %pfx_created:i64 = call @objc::objc_call1(%b_ns2, %s_aps, %slash_ns)
+    %ok_pfx:bool = ne.i64 %pfx_created %z
+    cbr %ok_pfx @have_prefix(%sch_ns8, %b_ns2, %pfx_created) @fail_pool(%pool)
+  block @have_prefix(%sch_ns9:i64, %final_base:i64, %final_pfx:i64)
+    %hcls:i64 = call @wk_dir_scheme_handler_class()
+    %ok_hcls:bool = ne.i64 %hcls %z
+    cbr %ok_hcls @alloc_handler(%sch_ns9, %final_base, %final_pfx, %hcls) @fail_pool(%pool)
+  block @alloc_handler(%sch_ns10:i64, %f_base:i64, %f_pfx:i64, %hc:i64)
+    %sa_p:i64 = str.ptr @sel_alloc
+    %sel_a:i64 = call @objc::sel_registerName(%sa_p)
+    %raw_h:i64 = call @objc::objc_msg0(%hc, %sel_a)
+    %ok_rh:bool = ne.i64 %raw_h %z
+    cbr %ok_rh @init_handler(%sch_ns10, %f_base, %f_pfx, %raw_h) @fail_pool(%pool)
+  block @init_handler(%sch_ns11:i64, %f_base2:i64, %f_pfx2:i64, %rh:i64)
+    %si_p:i64 = str.ptr @sel_init
+    %sel_i:i64 = call @objc::sel_registerName(%si_p)
+    %handler:i64 = call @objc::objc_msg0(%rh, %sel_i)
+    %ok_h:bool = ne.i64 %handler %z
+    cbr %ok_h @attach_handler(%sch_ns11, %f_base2, %f_pfx2, %handler) @fail_pool(%pool)
+  block @attach_handler(%sch_ns12:i64, %f_base3:i64, %f_pfx3:i64, %h_obj:i64)
+    %k_root:i64 = str.ptr @assoc_key_root
+    call.void @objc_setAssociatedObject(%h_obj, %k_root, %f_base3, %policy_copy)
+    %k_pfx:i64 = str.ptr @assoc_key_prefix
+    call.void @objc_setAssociatedObject(%h_obj, %k_pfx, %f_pfx3, %policy_copy)
+    %s_ssh:i64 = str.ptr @sel_set_scheme_handler
+    call.void @objc::objc_call_void2(%cfg, %s_ssh, %h_obj, %sch_ns12)
+    call.void @objc::objc_release(%h_obj)
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.bool %f_true
+  block @fail_pool(%p_out:i64)
+    call.void @objc::objc_autoreleasePoolPop(%p_out)
+    ret.bool %f_false
 end

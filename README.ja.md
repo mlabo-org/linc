@@ -55,12 +55,12 @@ end
 
 ## 現在動作しているもの
 
-- **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 3.9 万行）**:
-  `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
+- **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 4.0 万行）**:
+  `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon` / `canon --write`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
 - **22 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
   - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
   - **Tier 1（Darwin POSIX・数値計算・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint` 含む）, `math`（`libm`・純 `linc` IEEE-754 `f16`/`bf16` <-> `f32`・`Xoshiro256**` PRNG）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
-  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`・`NSColor`・`NSFont`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSGraphicsContext`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`
+  - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`＆最小サイズ・`NSView`＆オートリサイズ・`NSColor`・`NSFont`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSGraphicsContext`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`（`WKWebView`・`WKScriptMessageHandler`・ポート不要で ES Modules/`fetch`/WASM/メディアを静的配信するディレクトリ `WKURLSchemeHandler`・自動再生設定）
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`
   - `linc_cockpit` — ハイブリッド `WKWebView`（日英切替・ライト/ダーク対応 UI）＋ `Contents/Frameworks/` 内の純 `linc` 製 `.dylib` プラグイン 3 本を `@rpath` でライブ差し替え
@@ -189,7 +189,7 @@ open /tmp/LincCockpit.app
 | コマンド | 説明 |
 |---|---|
 | `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査（`--module --tests` で対象モジュール自身の埋め込み `test` と `pre`/`post` 契約探索も実行）、`--cache` は任意の `.linc-cache/` を有効化。 |
-| `linc canon <file.linc>` | べき等な正規フォーマッタ。整形結果を `stdout` へ出力し `#` コメントを除去します（入力ファイルへ直接リダイレクトしないでください）。 |
+| `linc canon [--write\|-w] <file.linc>` | べき等な正規フォーマッタ。既定では整形結果を `stdout` へ出力し、`--write` / `-w` 指定時は一時ファイル書き出し＋アトミック `rename` で `<file.linc>` をインプレース更新します（`#` コメントは除去されます）。 |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | 決定論的な参照 VM で `@main` を実行。 |
 | `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign` で署名（既定はアドホック `-s -`、`--sign-identity` / `--sign-identifier` または `linc.toml` の `[sign]` で任意アイデンティティ・識別子を指定可能）。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |
 | `linc verify <target> [-o <out>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]` | 参照 VM と直接出力した ARM64 ネイティブバイナリの `stdout`・`stderr`・終了コードの完全一致を検証。 |

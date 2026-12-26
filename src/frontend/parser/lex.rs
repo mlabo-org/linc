@@ -262,13 +262,40 @@ pub(super) fn parse_type(s: &str, line_no: usize) -> Result<Type, Diagnostic> {
         "bool" => Ok(Type::Bool),
         "v128" => Ok(Type::V128),
         "void" => Ok(Type::Void),
-        _ => Err(Diagnostic::new(
-            "E_PARSE",
-            line_no,
-            format!("unknown type `{}`", s),
-            "Supported SSA types are `i64`, `f32`, `f64`, `bool`, `v128`, and `void`.",
-        )),
+        _ => {
+            let hint = if let Some(st) = extract_ssa_struct_type_attempt(s) {
+                format!(
+                    "Supported SSA types are `i64`, `f32`, `f64`, `bool`, `v128`, and `void`. `val({st})` is a signature-only C/ObjC ABI annotation (`fn`, `extern fn`, `fn.type`), not an SSA register type: allocate `%p:i64 = stack.alloc.struct {st}` in `block @entry`, populate fields with `field.store`, and pass the `%p` (`i64`) pointer directly to `val({st})` parameters (for `-> val({st})` returns, use `call.sret {st} %p @fn(...)`).",
+                    st = st
+                )
+            } else {
+                "Supported SSA types are `i64`, `f32`, `f64`, `bool`, `v128`, and `void`.".to_string()
+            };
+            Err(Diagnostic::new(
+                "E_PARSE",
+                line_no,
+                format!("unknown type `{}`", s),
+                hint,
+            ))
+        }
     }
+}
+
+fn extract_ssa_struct_type_attempt(s: &str) -> Option<String> {
+    if let Some(inner) = s.strip_prefix("val(") {
+        let inner = inner.strip_suffix(')').unwrap_or(inner).trim();
+        if inner.is_empty() {
+            return Some("@Struct".to_string());
+        }
+        if inner.starts_with('@') {
+            return Some(inner.to_string());
+        }
+        return Some(format!("@{}", inner));
+    }
+    if s.starts_with('@') && s.len() > 1 {
+        return Some(s.to_string());
+    }
+    None
 }
 
 pub(super) fn parse_abi_type(s: &str, line_no: usize) -> Result<AbiType, Diagnostic> {

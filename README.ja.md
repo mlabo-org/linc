@@ -5,7 +5,7 @@
 **Apple Silicon macOS (`arm64-apple-darwin`) 向けに Mach-O 実行ファイル・`.dylib` 共有ライブラリ・`.app` バンドルを直接出力する、ゼロ依存・LLM 向けフラット SSA コンパイラ。**
 
 > [!WARNING]
-> **実験的・未監査のコンパイラ**: `linc` は設計検証および個人開発向けの実験プロジェクトです。既定でメモリ安全ではなく、形式検証もセキュリティ監査も受けていません。信頼できない入力の処理や、本番環境のセキュリティ境界には使用しないでください。
+> **実験的・未監査のコンパイラ**: `linc` は設計検証および個人開発向けの実験プロジェクトです。C や Zig に近い**手動メモリ管理モデル**（所有権チェッカ・GC なし。ゼロコストの静的メモリ安全検査と `--debug-checks` 実行時ガードを搭載）を採用しており、形式検証やセキュリティ監査は受けていません。信頼できない入力の処理や、本番環境のセキュリティ境界には使用しないでください。
 
 <p align="center">
   <img src="docs/linc-cockpit-ja-demo.gif" alt="LincCockpit 日本語 UI 純 linc 製 .dylib プラグインのライブホットスワップ実演" width="860" />
@@ -23,13 +23,13 @@
 
 1. **フラット SSA をそのままソース言語にする** — 1 行 1 命令、式のネストなし、双方向型推論なし、可変ローカル変数の代わりに明示的なブロック引数、そして `eff[pure]` / `eff[io]` の明示的な副作用注釈。人間向けの高級言語ではなく、LLM が直接書くためのテキスト形式 SSA 言語として割り切っています。
 2. **100ms 未満の爆速ビルド・約 16 KiB の極小バイナリ・ARM64 Mach-O 直出し** — 標準ライブラリのみの純 Rust（外部 Cargo クレート 0）で、SSA 最適化器、レジスタ割付、2 パス ARM64 命令エンコーダ、Mach-O（`MH_EXECUTE` / `MH_DYLIB`、`LC_DYLD_CHAINED_FIXUPS`、`LC_DYLD_EXPORTS_TRIE`、`LC_RPATH`、`LC_LOAD_WEAK_DYLIB`、`LC_SYMTAB`）、`.app` バンドル生成まで完結します。`clang`・`gcc`・`ld`・LLVM・`lldb` は不要です。コールド状態からの通しビルド（構文解析 → 静的検査 → 最適化 → Mach-O 出力 → `codesign -s -`）は単体 CLI で **約 19〜27 ms**（`rustc -O3` の **5.9〜11.6 倍速**）、複数モジュールの AppKit/pthread GUI アプリでも **約 61〜63 ms**（**4.2 倍速**）。生成バイナリも単体 CLI で **約 16.3 KiB**（16.7 KB・同等プログラムの `rustc -O3` バイナリ比 **約 28〜29.6 分の 1**）、ネイティブ GUI / Metal / WKWebView アプリ本体でも **約 34〜52 KiB** に収まります。
-3. **機械処理しやすい高速フィードバック** — `linc check --json` は静的な SSA・型・副作用検査、埋め込み `test` の実行、`pre`/`post` 契約に対する軽量な境界値反例探索を行い、構造化 JSON 診断（`code` / `file` / `line` / `fix_hint` / `counterexample`）を返します。`linc verify` は指定入力に対する参照 VM と直接出力した ARM64 ネイティブ実行ファイルの出力一致を検証します。
+3. **機械処理しやすい高速フィードバック** — `linc check --json` は静的な SSA・型・副作用・メモリ安全検査、埋め込み `test` の実行、`pre`/`post` 契約に対する軽量な境界値反例探索を行い、構造化 JSON 診断（`code` / `file` / `line` / `fix_hint` / `counterexample`）を返します。`linc verify` は指定入力に対する参照 VM と直接出力した ARM64 ネイティブ実行ファイルの出力一致を検証します。
 4. **エコシステムを作り直さず macOS ネイティブ基盤へ直結** — Darwin ARM64 の C / Objective-C ABI（`f32`/`f64`/NEON `v128`、狭幅 C 整数、可変長引数 `...`、HFA / GPR / `x8` 構造体値渡し・返却、`extern static`、`extern weak`）に対応しており、純 `.linc` モジュールから AppKit・Metal・WebKit・SQLite3・Security/Keychain・GCD・POSIX を直接呼び出せます。
 
 ### 意図的な非目標（やらないこと）
 
 - **形式証明システムではない**: `pre`/`post` 契約は参照 VM での軽量な境界値反例探索と、任意の `--debug-checks` 実行時トラップで検査します。SMT ソルバや数学的な健全性証明ではありません。`linc verify` も実行した入力での出力一致を確認するものであり、全入力での同値性証明ではありません。
-- **メモリ安全な Rust の置き換えではない**: C / ObjC ABI 連携や LLM の生成しやすさを優先し、所有権・借用チェッカを持たず生の線形メモリ（`mem.alloc` / `i64` ポインタ）を扱います（エントリブロック専用の `stack.alloc` は参照 VM でダングリング参照を検出します）。
+- **所有権・GC ベースの言語（Rust 等）の置き換えではない**: C / ObjC ABI 連携や LLM の生成しやすさを優先し、借用チェッカや GC を持たない手動メモリ管理（`mem.alloc` / `i64` ポインタ）を採用しています。その代わりに、リリース時オーバーヘッドゼロの静的メモリ安全検査（スタック流出・定数境界外・構造体取り違え・二重解放/UAF）、`--debug-checks` での動的境界・確保/解放/リーク箇所追跡、参照 VM の厳格な領域検査、および境界検査付き `@MemSpan` を組み合わせて安全性を高めています。
 - **LLM 生成精度の大規模定量ベンチは未実施**: コンパイラ・標準ライブラリ・macOS 実動アプリはエンドツーエンドで動作しますが、「同じ仕様を LLM に書かせたとき `linc` が Rust / C よりどれだけバグを減らせるか」の対照実験は今後の課題です。
 
 ---
@@ -188,7 +188,7 @@ open /tmp/LincCockpit.app
 
 | コマンド | 説明 |
 |---|---|
-| `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc` 検査、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査（`--module --tests` で対象モジュール自身の埋め込み `test` と `pre`/`post` 契約探索も実行）、`--cache` は任意の `.linc-cache/` を有効化。 |
+| `linc check [--module] [--tests] <target> [--cache] [--cache-dir <dir>] [--json]` | 静的 SSA・型・副作用・`pub`・`stack.alloc`・メモリ安全検査（スタック流出・定数境界外・構造体取り違え・二重解放/UAF）、埋め込み `test` 実行、契約の境界値反例探索を実行。`--module` は単一モジュール境界検査（`--module --tests` で対象モジュール自身の埋め込み `test` と `pre`/`post` 契約探索も実行）、`--cache` は任意の `.linc-cache/` を有効化。 |
 | `linc canon [--write\|-w] <file.linc>` | べき等な正規フォーマッタ。既定では整形結果を `stdout` へ出力し、`--write` / `-w` 指定時は一時ファイル書き出し＋アトミック `rename` で `<file.linc>` をインプレース更新します（`#` コメントは除去されます）。 |
 | `linc run <target> [--stdin <path>] [-- <args...>]` | 決定論的な参照 VM で `@main` を実行。 |
 | `linc build <target> [-o <out>] [--dylib [--install-name <name>]] [--rpath <path>]... [--sign-identity <id>] [--sign-identifier <bundle_id>] [--release] [--debug-checks] [--no-opt] [--json]` | Apple Silicon ARM64 Mach-O 実行ファイルまたは共有ライブラリ（`MH_DYLIB`）を直接出力し、`/usr/bin/codesign` で署名（既定はアドホック `-s -`、`--sign-identity` / `--sign-identifier` または `linc.toml` の `[sign]` で任意アイデンティティ・識別子を指定可能）。`-o` は省略可能で、成功時は常に JSON を出力します。既定の `debug_checks` は単体 `.linc` では `false`、`linc.toml` では `[profile.dev]`（`true`、`--release` で `false`）です。 |

@@ -32,7 +32,8 @@ impl fmt::Display for VmVal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MemRegionKind {
-    Global,
+    Static,
+    Heap,
     FrameLocal(u64),
 }
 

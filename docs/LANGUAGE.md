@@ -122,7 +122,24 @@ Every value-producing instruction has the form `%dst:<type> = <op> ...`.
 
 ---
 
-## 5. `linc.toml` Project & `.app` Bundle Manifest
+## 5. Memory Safety Model (`sema`, `--debug-checks`, and Reference VM)
+
+`linc` keeps `--release` binaries zero-cost (no extra runtime instructions or GOT imports) while catching common raw-pointer errors statically, in the reference VM, and under `--debug-checks`:
+
+- **Static checks (`linc check` / `linc build`)**:
+  - `E_STACK_ESCAPE`: rejects returning a local `stack.alloc` / `val(@Struct)` address via `ret.i64` or storing it into non-local memory (in uncalled entry `@main`, publishing `@main`'s process-lifetime stack frame into a `static` global is permitted).
+  - `E_STATIC_MEM_OOB`: rejects provably out-of-bounds constant offsets on `stack.alloc`, `stack.alloc.struct`, `static`, and constant `field.elem_*` array indices.
+  - `E_STRUCT_PTR_MISMATCH`: rejects accessing a pointer with a known struct origin `@A` as an incompatible struct `@B`.
+  - `E_MEM_DOUBLE_FREE` / `E_MEM_USE_AFTER_FREE`: CFG must-freed flow analysis catches guaranteed intra-function double-free and use-after-free on `mem.alloc` / `os.mmap_ro` allocations.
+- **Hardened `--debug-checks` runtime checks** (exit code `101` with JSON `x29` `stderr` backtrace; disabled in `--release`):
+  - Dynamic bounds checks (`E_BOUNDS`) on known `stack.alloc` / `stack.alloc.struct` / `static` buffers and `field.elem_*` indices, plus null-pointer (`E_NULL_PTR`), div-zero (`E_DIV_ZERO`), and `pre`/`post` traps.
+  - Spinlock-protected 512-slot BSS tracker across `mem.alloc`, `os.mmap_ro`, and `mem.free`, catching `E_DOUBLE_FREE`, `E_INVALID_FREE`, and `E_FREE_SIZE_MISMATCH`, and reporting per-site leaks (`{"linc_leak_site":{"file":"...","line":L,"fn":"@...","bytes":B}}`) alongside `{"linc_leak":{"live_allocs":N,"live_bytes":B}}`.
+- **Reference VM parity**: Enforces distinct `Static` / `Heap` / `FrameLocal` memory region kinds, trapping on `E_DOUBLE_FREE`, `E_INVALID_FREE`, `E_FREE_SIZE_MISMATCH`, `E_USE_AFTER_FREE`, and `E_DANGLING_STACK_PTR`.
+- **Checked slice helpers (`std/mem.linc`)**: `@MemSpan` plus bounds-checked `@span_init`, `@span_in_bounds`, `@span_sub`, `@span_load_{u8,u32,i64}`, `@span_store_{u8,u32,i64}`, `@span_zero`, and overlap-safe `@span_copy`.
+
+---
+
+## 6. `linc.toml` Project & `.app` Bundle Manifest
 
 ```toml
 [package]

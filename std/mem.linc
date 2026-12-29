@@ -6,6 +6,11 @@ pub struct @Arena
   off:i64
 end
 
+pub struct @MemSpan
+  ptr:i64
+  len:i64
+end
+
 pub fn @arena_init(%a:i64, %base:i64, %cap:i64) -> void eff[io]
   block @entry
     %z:i64 = const.i64 0
@@ -253,3 +258,352 @@ pub fn @mem_copy_range(%dst:i64, %src:i64, %len:i64) -> void eff[io]
   block @finish
     ret.void
 end
+
+pub fn @span_init(%s:i64, %ptr:i64, %len:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %s_null:bool = eq.i64 %s %z
+    cbr %s_null @done @set
+  block @set
+    %p_null:bool = eq.i64 %ptr %z
+    %neg_len:bool = lt.i64 %len %z
+    %empty:bool = or.bool %p_null %neg_len
+    %clean_ptr:i64 = select.i64 %empty %z %ptr
+    %clean_len:i64 = select.i64 %empty %z %len
+    field.store @MemSpan.ptr %s %clean_ptr
+    field.store @MemSpan.len %s %clean_len
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @span_in_bounds(%s:i64, %off:i64, %width:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %f:bool = const.bool false
+    %s_null:bool = eq.i64 %s %z
+    %neg_off:bool = lt.i64 %off %z
+    %neg_w:bool = lt.i64 %width %z
+    %bad0:bool = or.bool %s_null %neg_off
+    %bad:bool = or.bool %bad0 %neg_w
+    cbr %bad @oob @check_fields
+  block @check_fields
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    %len:i64 = field.load @MemSpan.len %s
+    %p_null:bool = eq.i64 %ptr %z
+    %w_pos:bool = gt.i64 %width %z
+    %null_access:bool = and.bool %p_null %w_pos
+    %off_past:bool = gt.i64 %off %len
+    %bad_hdr:bool = or.bool %null_access %off_past
+    cbr %bad_hdr @oob @check_rem
+  block @check_rem
+    %rem:i64 = sub.i64 %len %off
+    %ok:bool = le.i64 %width %rem
+    ret.bool %ok
+  block @oob
+    ret.bool %f
+end
+
+pub fn @span_sub(%out:i64, %s:i64, %off:i64, %sub_len:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %out_null:bool = eq.i64 %out %z
+    cbr %out_null @fail_null @chk
+  block @chk
+    %ok:bool = call @span_in_bounds(%s, %off, %sub_len)
+    cbr %ok @ok_slice @fail_clear
+  block @ok_slice
+    %base:i64 = field.load @MemSpan.ptr %s
+    %sub_ptr:i64 = add.i64 %base %off
+    %is_empty:bool = eq.i64 %sub_len %z
+    %final_ptr:i64 = select.i64 %is_empty %z %sub_ptr
+    field.store @MemSpan.ptr %out %final_ptr
+    field.store @MemSpan.len %out %sub_len
+    ret.bool %t
+  block @fail_clear
+    field.store @MemSpan.ptr %out %z
+    field.store @MemSpan.len %out %z
+    ret.bool %f
+  block @fail_null
+    ret.bool %f
+end
+
+pub fn @span_load_u8(%s:i64, %off:i64, %out_val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %out_null:bool = eq.i64 %out_val %z
+    cbr %out_null @fail @chk
+  block @chk
+    %ok:bool = call @span_in_bounds(%s, %off, %c1)
+    cbr %ok @do_load @fail
+  block @do_load
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    %v:i64 = mem.load.u8 %ptr %off
+    mem.store.i64 %out_val %z %v
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_store_u8(%s:i64, %off:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %c1:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %ok:bool = call @span_in_bounds(%s, %off, %c1)
+    cbr %ok @do_store @fail
+  block @do_store
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    mem.store.u8 %ptr %off %val
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_load_u32(%s:i64, %off:i64, %out_val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c4:i64 = const.i64 4
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %out_null:bool = eq.i64 %out_val %z
+    cbr %out_null @fail @chk
+  block @chk
+    %ok:bool = call @span_in_bounds(%s, %off, %c4)
+    cbr %ok @do_load @fail
+  block @do_load
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    %v:i64 = mem.load.u32 %ptr %off
+    mem.store.i64 %out_val %z %v
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_store_u32(%s:i64, %off:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %c4:i64 = const.i64 4
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %ok:bool = call @span_in_bounds(%s, %off, %c4)
+    cbr %ok @do_store @fail
+  block @do_store
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    mem.store.u32 %ptr %off %val
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_load_i64(%s:i64, %off:i64, %out_val:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c8:i64 = const.i64 8
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %out_null:bool = eq.i64 %out_val %z
+    cbr %out_null @fail @chk
+  block @chk
+    %ok:bool = call @span_in_bounds(%s, %off, %c8)
+    cbr %ok @do_load @fail
+  block @do_load
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    %v:i64 = mem.load.i64 %ptr %off
+    mem.store.i64 %out_val %z %v
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_store_i64(%s:i64, %off:i64, %val:i64) -> bool eff[io]
+  block @entry
+    %c8:i64 = const.i64 8
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %ok:bool = call @span_in_bounds(%s, %off, %c8)
+    cbr %ok @do_store @fail
+  block @do_store
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    mem.store.i64 %ptr %off %val
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_zero(%s:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %s_null:bool = eq.i64 %s %z
+    cbr %s_null @fail @chk
+  block @chk
+    %len:i64 = field.load @MemSpan.len %s
+    %ok:bool = call @span_in_bounds(%s, %z, %len)
+    cbr %ok @do_zero @fail
+  block @do_zero
+    %ptr:i64 = field.load @MemSpan.ptr %s
+    %is_zero:bool = eq.i64 %len %z
+    cbr %is_zero @ok_ret @run_zero
+  block @run_zero
+    call.void @mem_zero_range(%ptr, %len)
+    br @ok_ret
+  block @ok_ret
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+pub fn @span_copy(%dst:i64, %src:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %one:i64 = const.i64 1
+    %t:bool = const.bool true
+    %f:bool = const.bool false
+    %dn:bool = eq.i64 %dst %z
+    %sn:bool = eq.i64 %src %z
+    %bad:bool = or.bool %dn %sn
+    cbr %bad @fail @chk
+  block @chk
+    %slen:i64 = field.load @MemSpan.len %src
+    %ok_src:bool = call @span_in_bounds(%src, %z, %slen)
+    %ok_dst:bool = call @span_in_bounds(%dst, %z, %slen)
+    %ok:bool = and.bool %ok_src %ok_dst
+    cbr %ok @do_copy @fail
+  block @do_copy
+    %is_zero:bool = eq.i64 %slen %z
+    cbr %is_zero @ok_ret @pick_dir
+  block @pick_dir
+    %dp:i64 = field.load @MemSpan.ptr %dst
+    %sp:i64 = field.load @MemSpan.ptr %src
+    %same:bool = eq.i64 %dp %sp
+    cbr %same @ok_ret @check_overlap
+  block @check_overlap
+    %dst_gt:bool = gt.i64 %dp %sp
+    cbr %dst_gt @bwd_start @fwd_call
+  block @fwd_call
+    call.void @mem_copy_range(%dp, %sp, %slen)
+    br @ok_ret
+  block @bwd_start
+    %last:i64 = sub.i64 %slen %one
+    br @bwd_loop(%last)
+  block @bwd_loop(%i:i64)
+    %done:bool = lt.i64 %i %z
+    cbr %done @ok_ret @bwd_step
+  block @bwd_step
+    %b:i64 = mem.load.u8 %sp %i
+    mem.store.u8 %dp %i %b
+    %ni:i64 = sub.i64 %i %one
+    br @bwd_loop(%ni)
+  block @ok_ret
+    ret.bool %t
+  block @fail
+    ret.bool %f
+end
+
+fn @mem_span_selftest() -> i64 eff[io]
+  block @entry
+    %raw:i64 = stack.alloc 32 8
+    %sp:i64 = stack.alloc.struct @MemSpan
+    %sub:i64 = stack.alloc.struct @MemSpan
+    %dst:i64 = stack.alloc.struct @MemSpan
+    %out:i64 = stack.alloc 8 8
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c4:i64 = const.i64 4
+    %c8:i64 = const.i64 8
+    %c16:i64 = const.i64 16
+    %c28:i64 = const.i64 28
+    %c29:i64 = const.i64 29
+    %c32:i64 = const.i64 32
+    %neg1:i64 = const.i64 -1
+    %big:i64 = const.i64 9223372036854775807
+    %v64:i64 = const.i64 123456789012345
+    %v32:i64 = const.i64 305419896
+    %v8:i64 = const.i64 171
+    call.void @span_init(%sp, %raw, %c32)
+    %z_ok:bool = call @span_zero(%sp)
+    cbr %z_ok @s1 @fail
+  block @s1
+    %w1:bool = call @span_store_i64(%sp, %z, %v64)
+    %w2:bool = call @span_store_u32(%sp, %c28, %v32)
+    %w3:bool = call @span_store_u8(%sp, %c8, %v8)
+    %w_oob1:bool = call @span_store_u32(%sp, %c29, %v32)
+    %w_oob2:bool = call @span_store_u8(%sp, %neg1, %v8)
+    %w_oob3:bool = call @span_in_bounds(%sp, %big, %c8)
+    %ok1:bool = and.bool %w1 %w2
+    %ok2:bool = and.bool %ok1 %w3
+    %no_oob1:bool = not.bool %w_oob1
+    %no_oob2:bool = not.bool %w_oob2
+    %no_oob3:bool = not.bool %w_oob3
+    %ok3:bool = and.bool %ok2 %no_oob1
+    %ok4:bool = and.bool %ok3 %no_oob2
+    %ok5:bool = and.bool %ok4 %no_oob3
+    cbr %ok5 @s2 @fail
+  block @s2
+    %r1:bool = call @span_load_i64(%sp, %z, %out)
+    %lv1:i64 = mem.load.i64 %out %z
+    %eq1:bool = eq.i64 %lv1 %v64
+    %r2:bool = call @span_load_u32(%sp, %c28, %out)
+    %lv2:i64 = mem.load.i64 %out %z
+    %eq2:bool = eq.i64 %lv2 %v32
+    %r3:bool = call @span_load_u8(%sp, %c8, %out)
+    %lv3:i64 = mem.load.i64 %out %z
+    %eq3:bool = eq.i64 %lv3 %v8
+    %roob:bool = call @span_load_i64(%sp, %c28, %out)
+    %no_roob:bool = not.bool %roob
+    %a1:bool = and.bool %r1 %eq1
+    %a2:bool = and.bool %r2 %eq2
+    %a3:bool = and.bool %r3 %eq3
+    %a4:bool = and.bool %a1 %a2
+    %a5:bool = and.bool %a3 %no_roob
+    %a6:bool = and.bool %a4 %a5
+    cbr %a6 @s3 @fail
+  block @s3
+    %sub_ok:bool = call @span_sub(%sub, %sp, %z, %c16)
+    %dst_ok:bool = call @span_sub(%dst, %sp, %c8, %c16)
+    %sub_oob:bool = call @span_sub(%dst, %sp, %c28, %c8)
+    %no_sub_oob:bool = not.bool %sub_oob
+    %dst_ok2:bool = call @span_sub(%dst, %sp, %c8, %c16)
+    %cp_ok:bool = call @span_copy(%dst, %sub)
+    %r4:bool = call @span_load_i64(%dst, %z, %out)
+    %lv4:i64 = mem.load.i64 %out %z
+    %eq4:bool = eq.i64 %lv4 %v64
+    %r5:bool = call @span_load_u8(%dst, %c8, %out)
+    %lv5:i64 = mem.load.i64 %out %z
+    %eq5:bool = eq.i64 %lv5 %v8
+    %w_clr:bool = call @span_store_i64(%sp, %z, %z)
+    %cp_fwd:bool = call @span_copy(%sub, %dst)
+    %r6:bool = call @span_load_i64(%sub, %z, %out)
+    %lv6:i64 = mem.load.i64 %out %z
+    %eq6:bool = eq.i64 %lv6 %v64
+    %r7:bool = call @span_load_u8(%sub, %c8, %out)
+    %lv7:i64 = mem.load.i64 %out %z
+    %eq7:bool = eq.i64 %lv7 %v8
+    %b1:bool = and.bool %sub_ok %dst_ok
+    %b2:bool = and.bool %no_sub_oob %dst_ok2
+    %b3:bool = and.bool %cp_ok %r4
+    %b4:bool = and.bool %b1 %b2
+    %b5:bool = and.bool %b3 %eq4
+    %b6:bool = and.bool %b4 %b5
+    %c_fwd1:bool = and.bool %r5 %eq5
+    %c_fwd2:bool = and.bool %w_clr %cp_fwd
+    %c_fwd3:bool = and.bool %r6 %eq6
+    %c_fwd4:bool = and.bool %r7 %eq7
+    %c_fwd5:bool = and.bool %c_fwd1 %c_fwd2
+    %c_fwd6:bool = and.bool %c_fwd3 %c_fwd4
+    %c_fwd7:bool = and.bool %c_fwd5 %c_fwd6
+    %b_all:bool = and.bool %b6 %c_fwd7
+    cbr %b_all @ok @fail
+  block @ok
+    ret.i64 %c1
+  block @fail
+    ret.i64 %z
+end
+
+test mem_span_checked_ops call @mem_span_selftest() == 1

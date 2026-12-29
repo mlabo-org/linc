@@ -1,7 +1,5 @@
 module std_sys
 
-const @std_sys_hw_memsize:str = "hw.memsize"
-
 pub struct @Timespec
   tv_sec:i64
   tv_nsec:i64
@@ -37,8 +35,13 @@ pub struct @Stat
   st_qspare:i64[2]
 end
 
+const @std_sys_hw_memsize:str = "hw.memsize"
+
+pub extern "/usr/lib/libSystem.B.dylib" static @mach_task_self_:i64
+
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_malloc(%size:i64) -> i64 as "_malloc"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_calloc(%count:i64, %size:i64) -> i64 as "_calloc"
+pub extern "/usr/lib/libSystem.B.dylib" fn @c_realloc(%ptr:i64, %size:i64) -> i64 as "_realloc"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_free(%ptr:i64) -> void as "_free"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_memcpy(%dst:i64, %src:i64, %n:i64) -> i64 as "_memcpy"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_memset(%dst:i64, %byte:i64, %n:i64) -> i64 as "_memset"
@@ -63,8 +66,8 @@ pub extern "/usr/lib/libSystem.B.dylib" fn @c_getsockname(%fd:i64, %addr:i64, %l
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_recv(%fd:i64, %buf:i64, %len:i64, %flags:i64) -> i64 as "_recv"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_send(%fd:i64, %buf:i64, %len:i64, %flags:i64) -> i64 as "_send"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_shutdown(%fd:i64, %how:i64) -> i32 as "_shutdown"
-pub extern "/usr/lib/libSystem.B.dylib" fn @kqueue() -> i32 as "_kqueue"
-pub extern "/usr/lib/libSystem.B.dylib" fn @kevent(%kq:i32, %changelist:i64, %nchanges:i32, %eventlist:i64, %nevents:i32, %timeout:i64) -> i32 as "_kevent"
+pub extern "/usr/lib/libSystem.B.dylib" fn @kqueue() -> i32
+pub extern "/usr/lib/libSystem.B.dylib" fn @kevent(%kq:i32, %changelist:i64, %nchanges:i32, %eventlist:i64, %nevents:i32, %timeout:i64) -> i32
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_close(%fd:i32) -> i32 as "_close"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_pipe(%fds:i64) -> i32 as "_pipe"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_getpid() -> i32 as "_getpid"
@@ -89,7 +92,6 @@ pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addclose(
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawn_file_actions_addopen(%actions:i64, %fd:i32, %path:i64, %oflag:i32, %mode:u16) -> i32 as "_posix_spawn_file_actions_addopen"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_init(%attr:i64) -> i32 as "_posix_spawnattr_init"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_posix_spawnattr_destroy(%attr:i64) -> i32 as "_posix_spawnattr_destroy"
-pub extern "/usr/lib/libSystem.B.dylib" static @mach_task_self_:i64 as "_mach_task_self_"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_mmap(%addr:i64, %len:i64, %prot:i32, %flags:i32, %fd:i32, %offset:i64) -> i64 as "_mmap"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_munmap(%addr:i64, %len:i64) -> i32 as "_munmap"
 pub extern "/usr/lib/libSystem.B.dylib" fn @c_madvise(%addr:i64, %len:i64, %advice:i32) -> i32 as "_madvise"

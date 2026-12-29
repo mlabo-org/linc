@@ -14,11 +14,56 @@ use super::super::regalloc::FunctionAnalysis;
 use super::{emit_bounds_check, emit_null_check_ptr, push_trap_stub, TrapStub};
 
 #[allow(clippy::too_many_arguments)]
+fn emit_field_known_buf_const_check(
+    em: &mut Emitter,
+    f: &Function,
+    known_bufs: &HashMap<String, (usize, i64)>,
+    base: &str,
+    field_off: usize,
+    access_size: usize,
+    line: usize,
+    file_off: u32,
+    fn_off: u32,
+    dbg: &mut Option<&mut DebugCollector>,
+    trap_stubs: &mut Vec<TrapStub>,
+) {
+    if let Some(&(size, base_off)) = known_bufs.get(base) {
+        let start = (base_off as i128) + (field_off as i128);
+        let end = start + (access_size as i128);
+        if start < 0 || end > (size as i128) {
+            let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, line);
+            em.b(&lbl);
+        }
+    }
+}
+
+fn effective_elem_arr_len(
+    known_bufs: &HashMap<String, (usize, i64)>,
+    base: &str,
+    field_off: usize,
+    stride: usize,
+    arr_len: usize,
+) -> usize {
+    if let Some(&(size, base_off)) = known_bufs.get(base) {
+        let start = (base_off as i128) + (field_off as i128);
+        if start < 0 || start >= (size as i128) || stride == 0 {
+            0
+        } else {
+            let max_elems = ((size as i128) - start) / (stride as i128);
+            arr_len.min(max_elems as usize)
+        }
+    } else {
+        arr_len
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_field_inst(
     em: &mut Emitter,
     f: &Function,
     info: &FunctionAnalysis,
     struct_layouts: &HashMap<String, StructLayout>,
+    known_bufs: &HashMap<String, (usize, i64)>,
     inst: &Inst,
     debug_checks: bool,
     file_off: u32,
@@ -81,6 +126,19 @@ pub(super) fn emit_field_inst(
                 .ok_or_else(|| format!("unknown field `@{}.{}`", struct_name, field))?;
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
+                emit_field_known_buf_const_check(
+                    em,
+                    f,
+                    known_bufs,
+                    base,
+                    fl.offset,
+                    fl.size,
+                    inst.line,
+                    file_off,
+                    fn_off,
+                    dbg,
+                    trap_stubs,
+                );
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, rb, &lbl);
             }
@@ -214,6 +272,19 @@ pub(super) fn emit_field_inst(
                 .ok_or_else(|| format!("unknown field `@{}.{}`", struct_name, field))?;
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
+                emit_field_known_buf_const_check(
+                    em,
+                    f,
+                    known_bufs,
+                    base,
+                    fl.offset,
+                    fl.size,
+                    inst.line,
+                    file_off,
+                    fn_off,
+                    dbg,
+                    trap_stubs,
+                );
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, rb, &lbl);
             }
@@ -319,8 +390,9 @@ pub(super) fn emit_field_inst(
             };
             let stride = fl.elem_stride().unwrap();
             if debug_checks {
+                let eff_len = effective_elem_arr_len(known_bufs, base, fl.offset, stride, arr_len);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, inst.line);
-                emit_bounds_check(em, info, idx, arr_len, &lbl);
+                emit_bounds_check(em, info, idx, eff_len, &lbl);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -372,8 +444,9 @@ pub(super) fn emit_field_inst(
             };
             let stride = fl.elem_stride().unwrap();
             if debug_checks {
+                let eff_len = effective_elem_arr_len(known_bufs, base, fl.offset, stride, arr_len);
                 let b_lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, inst.line);
-                emit_bounds_check(em, info, idx, arr_len, &b_lbl);
+                emit_bounds_check(em, info, idx, eff_len, &b_lbl);
                 let rb_chk = load_var_to_reg(em, info, base, R9);
                 let n_lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, rb_chk, &n_lbl);
@@ -532,8 +605,9 @@ pub(super) fn emit_field_inst(
             };
             let stride = fl.elem_stride().unwrap();
             if debug_checks {
+                let eff_len = effective_elem_arr_len(known_bufs, base, fl.offset, stride, arr_len);
                 let b_lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, inst.line);
-                emit_bounds_check(em, info, idx, arr_len, &b_lbl);
+                emit_bounds_check(em, info, idx, eff_len, &b_lbl);
                 let rb_chk = load_var_to_reg(em, info, base, R9);
                 let n_lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, rb_chk, &n_lbl);

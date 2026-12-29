@@ -5,6 +5,7 @@ pub(super) use crate::{check_program_full, run_native_binary_full};
 pub(super) mod cli_mem_simd;
 pub(super) mod core_and_opt;
 pub(super) mod macos_systems_gui;
+pub(super) mod mem_safety;
 pub(super) mod modules_and_abi;
 
 pub(super) fn run_native_binary(path: &Path) -> Result<(i32, String), String> {

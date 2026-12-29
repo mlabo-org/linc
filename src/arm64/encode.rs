@@ -84,6 +84,14 @@ pub(super) const VREG_CALLEE_POOL: &[u32] = &[8, 9, 10, 11, 12, 13, 14, 15];
 
 pub(super) const OUT_BUF_CAP: u32 = 8192; // 8 KiB BSS stdout buffer (page is 16 KiB)
 pub(super) const BSS_OUT_BUF_OFF: u32 = 48; // [0]=out_len, [8]=argc, [16]=argv, [24]=envp, [32]=dbg_live_allocs, [40]=dbg_live_bytes, [48..]=out_buf
+// `--debug-checks` spinlock-protected 512-slot BSS allocation tracker (0 bytes in `--release`).
+// Layout at DBG_ALLOC_BSS_OFF (8240 = 0x2030, 16-byte aligned):
+//   +0:  dbg_alloc_lock (u64 spinlock: 0=free, 1=held)
+//   +8:  dbg_table_overflow (u64 count of live allocs beyond 512 slots)
+//   +16: 512 * 32B slots: [+0]=ptr, [+8]=size, [+16]=state (0=EMPTY,1=LIVE,2=FREED), [+24]=site_idx
+pub(super) const DBG_ALLOC_SLOTS: u32 = 512;
+pub(super) const DBG_ALLOC_BSS_OFF: usize = 8240;
+pub(super) const DBG_ALLOC_BSS_LEN: usize = 16 + (DBG_ALLOC_SLOTS as usize) * 32;
 
 // ARM64 condition codes
 pub(super) const COND_EQ: u32 = 0x0;

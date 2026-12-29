@@ -5,7 +5,7 @@ use crate::sema::abi::{AbiRetLoc, ScalarAbiKind};
 use crate::sema::layout::StructLayout;
 
 use super::super::{fn_symbol_label, DebugCollector, TRAP_NULL_PTR};
-use super::super::encode::{Emitter, R0, R1, R14, R16, R8, R9, V0};
+use super::super::encode::{Emitter, R0, R1, R14, R16, R2, R8, R9, V0};
 use super::super::frame_abi::{
     dst_reg_or, emit_add_sp, emit_call_arg_moves, emit_call_args_abi, emit_narrow_to_ssa64,
     emit_store_hfa_to_ptr, emit_store_small_gpr_to_ptr, infer_legacy_call_ptr_plan,
@@ -228,6 +228,13 @@ pub(super) fn emit_call_inst(
         }
         InstKind::MemAlloc { dst, size } => {
             emit_call_arg_moves(em, info, std::slice::from_ref(size))?;
+            if debug_checks {
+                let site_idx = dbg
+                    .as_deref_mut()
+                    .map(|d| d.record_trap_site(file_off, inst.line as u32, fn_off))
+                    .unwrap_or(0);
+                em.mov_imm64(R1, site_idx as i64);
+            }
             em.bl("__linc_alloc");
             if let Some(&dst_loc) = info.locs.get(dst) {
                 store_reg_to_loc(em, R0, dst_loc);
@@ -236,6 +243,13 @@ pub(super) fn emit_call_inst(
         InstKind::MemFree { ptr, size } => {
             let args = [ptr.clone(), size.clone()];
             emit_call_arg_moves(em, info, &args)?;
+            if debug_checks {
+                let site_idx = dbg
+                    .as_deref_mut()
+                    .map(|d| d.record_trap_site(file_off, inst.line as u32, fn_off))
+                    .unwrap_or(0);
+                em.mov_imm64(R2, site_idx as i64);
+            }
             em.bl("__linc_free");
         }
         InstKind::MemCstrLen { dst, ptr } => {
@@ -315,6 +329,13 @@ pub(super) fn emit_call_inst(
         InstKind::OsMmapRo { dst, fd, len } => {
             let args = [fd.clone(), len.clone()];
             emit_call_arg_moves(em, info, &args)?;
+            if debug_checks {
+                let site_idx = dbg
+                    .as_deref_mut()
+                    .map(|d| d.record_trap_site(file_off, inst.line as u32, fn_off))
+                    .unwrap_or(0);
+                em.mov_imm64(R2, site_idx as i64);
+            }
             em.bl("__linc_mmap_ro");
             if let Some(&dst_loc) = info.locs.get(dst) {
                 store_reg_to_loc(em, R0, dst_loc);

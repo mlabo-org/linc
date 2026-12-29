@@ -56,10 +56,10 @@ end
 ## 現在動作しているもの
 
 - **コンパイラ本体（`src/`、外部クレート 0 の純 Rust 約 4.0 万行）**:
-  `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon` / `canon --write`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の `__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
+  `ir/`（フラット SSA IR・JSON 診断）、`frontend/`（パーサ、べき等フォーマッタ `canon` / `canon --write`、エイリアス付き `import ... as ...`、`pub` 可視性、全単射マングリング、任意の `.linc-cache/`）、`sema/`（SSA 支配・型・副作用検査、ゼロコスト静的メモリ安全検査、C-ABI 構造体レイアウト、Darwin ARM64 ABI 計画）、`opt/`（インライン展開、定数畳み込み、DSE、Store-to-Load 転送、LICM、ループ回転、If 変換、NEON ペアロード最適化）、`vm/`（`Static`/`Heap`/`FrameLocal` 領域検査付きの決定論的参照 VM・契約ファザー）、`arm64/`（GPR＋統合 FP/NEON リニアスキャン割付、命令選択、LSE アトミック、`--debug-checks` 時の動的境界検査・512 スロット スピンロック確保/解放/リーク箇所追跡・`__TEXT` バックトレース）、`macho/`（`MH_EXECUTE` / `MH_DYLIB` 直接出力）、`project.rs`（`linc.toml`）、`bundle.rs`（`.app` バンドル生成・TN2206 内側から外側への `codesign -s -`）。
 - **22 本の階層化標準ライブラリ（`std/*.linc`）**（`linc std-index [module] [--json]` で全公開シンボル一覧を照会可能）:
-  - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`, `str`
-  - **Tier 1（Darwin POSIX・数値計算・並行処理・ランタイム）**: `sys`（`open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint` 含む）, `math`（`libm`・純 `linc` IEEE-754 `f16`/`bf16` <-> `f32`・`Xoshiro256**` PRNG）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
+  - **Tier 0（純粋 / VM 検証可能）**: `result`, `mem`（`@Arena`・エンディアン/範囲操作・境界検査付き `@MemSpan`）, `str`
+  - **Tier 1（Darwin POSIX・数値計算・並行処理・ランタイム）**: `sys`（`c_realloc`/`open`/`flock`/`ftruncate`/`clock_gettime`/`mmap`/`madvise`/`pread`/`posix_memalign`/`phys_footprint` 含む）, `math`（`libm`・純 `linc` IEEE-754 `f16`/`bf16` <-> `f32`・`Xoshiro256**` PRNG）, `bufio`, `json_dom`, `sync`, `dl`, `gcd`, `block`, `compression`
   - **Tier 2（macOS フレームワーク・サービス）**: `objc`, `cf`, `cg`（ImageIO・`CGBitmapContext`・描画・角丸 `CGPath` 含む）, `appkit`（`NSWindow`＆最小サイズ・`NSView`＆オートリサイズ・`NSColor`・`NSFont`・`NSMenu`・`NSStatusBar`・`NSTimer`・`NSScreen`・`NSEvent`・`NSGraphicsContext`・`NSRunningApplication` 含む）, `metal`（コンピュート・`NoCopy` バッファ・スレッドグループ共有メモリ・バリア・Blit・`MTLSharedEvent`・`MTLIOCommandQueue`）, `sqlite`, `security`, `json`, `http`, `webkit`（`WKWebView`・`WKScriptMessageHandler`・ポート不要で ES Modules/`fetch`/WASM/メディアを静的配信するディレクトリ `WKURLSchemeHandler`・自動再生設定）
 - **実動ショーケースアプリ（`examples/apps/`）**:
   - `linc_v1_showcase` — AppKit `NSWindow`・`NSMenu`・リサイズ対応 Retina `CAMetalLayer` を備えた複数モジュール `.app`

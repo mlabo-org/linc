@@ -1292,7 +1292,11 @@ end
 "#;
     let dprog = frontend::parse_program(dangling_src).expect("parse dangling");
     let drep = sema::check_program_static(&dprog);
-    assert!(drep.diagnostics.is_empty(), "dangling static diags: {:?}", drep.diagnostics);
+    assert!(
+        drep.diagnostics.iter().any(|d| d.code == "E_STACK_ESCAPE"),
+        "expected static E_STACK_ESCAPE for returning stack.alloc pointer, got: {:?}",
+        drep.diagnostics
+    );
     let derr = vm::run_main(&dprog).unwrap_err();
     assert!(
         derr.contains("E_DANGLING_STACK_PTR"),

@@ -2,9 +2,6 @@ module std_bufio
 
 import "std/sys.linc" as sys
 
-# Growable byte buffer (`@DynBuf`) and 16 KiB buffered POSIX fd reader (`@BufReader`).
-# Tier 1 standard library module: links `/usr/lib/libSystem.B.dylib` only.
-
 pub struct @DynBuf
   ptr:i64
   len:i64
@@ -22,14 +19,9 @@ end
 
 const @s_i64_min:str = "-9223372036854775808"
 
-extern "/usr/lib/libSystem.B.dylib" fn @c_realloc(%ptr:i64, %size:i64) -> i64 as "_realloc"
 extern "/usr/lib/libSystem.B.dylib" fn @c_memchr(%s:i64, %c:i32, %n:i64) -> i64 as "_memchr"
 extern "/usr/lib/libSystem.B.dylib" fn @c_read(%fd:i32, %buf:i64, %count:i64) -> i64 as "_read"
 extern "/usr/lib/libSystem.B.dylib" fn @c_write(%fd:i32, %buf:i64, %count:i64) -> i64 as "_write"
-
-# ---------------------------------------------------------------------------
-# DynBuf
-# ---------------------------------------------------------------------------
 
 pub fn @dbuf_init(%b:i64, %init_cap:i64) -> bool eff[io]
   block @entry
@@ -144,7 +136,7 @@ pub fn @dbuf_reserve(%b:i64, %add:i64) -> bool eff[io]
     %mp:i64 = call @sys::c_malloc(%target_cap)
     br @after_alloc(%mp)
   block @use_realloc
-    %rp:i64 = call @c_realloc(%ptr, %target_cap)
+    %rp:i64 = call @sys::c_realloc(%ptr, %target_cap)
     br @after_alloc(%rp)
   block @after_alloc(%np:i64)
     %np_null:bool = eq.i64 %np %z
@@ -287,10 +279,6 @@ pub fn @dbuf_terminate_nul(%b:i64) -> bool eff[io]
     ret.bool %f
 end
 
-# ---------------------------------------------------------------------------
-# POSIX fd exact read/write helpers (EINTR-safe)
-# ---------------------------------------------------------------------------
-
 pub fn @fd_read_exact(%fd:i32, %buf:i64, %len:i64) -> i64 eff[io]
   block @entry
     %z:i64 = const.i64 0
@@ -371,10 +359,6 @@ pub fn @fd_write_all(%fd:i32, %buf:i64, %len:i64) -> bool eff[io]
   block @ret_err
     ret.bool %f
 end
-
-# ---------------------------------------------------------------------------
-# BufReader (buffered POSIX fd reader with _memchr line scanning)
-# ---------------------------------------------------------------------------
 
 pub fn @breader_init(%br:i64, %fd:i32, %cap:i64) -> bool eff[io]
   block @entry

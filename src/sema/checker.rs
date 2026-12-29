@@ -29,6 +29,7 @@ pub fn check_program_static(prog: &Program) -> StaticCheckReport {
     };
 
     let mut static_set: HashSet<&str> = HashSet::new();
+    let mut static_sizes: HashMap<&str, usize> = HashMap::new();
     for st in &prog.statics {
         let disp = demangle_leaf(&st.name);
         let span = Span::new(FileId(st.file_id), st.line);
@@ -42,6 +43,8 @@ pub fn check_program_static(prog: &Program) -> StaticCheckReport {
                 )
                 .with_span(&prog.file_table, span),
             );
+        } else {
+            static_sizes.insert(st.name.as_str(), st.size);
         }
         if st.size == 0 || st.size > MAX_STATIC_BYTES {
             diags.push(
@@ -218,6 +221,19 @@ pub fn check_program_static(prog: &Program) -> StaticCheckReport {
         }
     }
 
+    // Determine whether `@main` has any intra-program callers (rare; normally process entry only).
+    let main_has_callers = prog.functions.iter().any(|caller| {
+        caller.blocks.iter().any(|b| {
+            b.insts.iter().any(|inst| match &inst.kind {
+                InstKind::Call { callee, .. }
+                | InstKind::CallVoid { callee, .. }
+                | InstKind::CallSret { callee, .. }
+                | InstKind::FnPtr { callee, .. } => callee == "main",
+                _ => false,
+            })
+        })
+    });
+
     // 2. Check each function statically
     for f in &prog.functions {
         let diag_start = diags.len();
@@ -232,6 +248,16 @@ pub fn check_program_static(prog: &Program) -> StaticCheckReport {
             &extern_static_set,
             &mut diags,
         );
+        if diags.len() == diag_start {
+            let allow_main_static_publish = f.name == "main" && !main_has_callers;
+            crate::sema::mem_safety::check_function_memory_safety(
+                f,
+                &struct_layouts,
+                &static_sizes,
+                allow_main_static_publish,
+                &mut diags,
+            );
+        }
         if let Some(fname) = prog.file_table.get(f.file_id) {
             for d in &mut diags[diag_start..] {
                 if d.file.is_none() {

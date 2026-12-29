@@ -5,14 +5,14 @@ mod scalar;
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{Contract, ContractAtom, Function, InstKind, TerminatorKind};
+use crate::ir::{AbiType, BinOpI64, Contract, ContractAtom, Function, InstKind, TerminatorKind};
 use crate::sema::abi::{AbiFnPlan, AbiRetLoc};
 use crate::sema::layout::StructLayout;
 
-use super::{fn_symbol_label, DebugCollector, TRAP_POST_FAILED, TRAP_PRE_FAILED};
+use super::{fn_symbol_label, DebugCollector, TRAP_BOUNDS, TRAP_POST_FAILED, TRAP_PRE_FAILED};
 use super::encode::{
-    encode_signed_imm12, encode_uimm12, invert_cond, Emitter, COND_EQ, COND_HS, COND_LO, COND_NE,
-    R0, R1, R14, R17, R9, SP, V0, V29, V30,
+    encode_signed_imm12, encode_uimm12, invert_cond, Emitter, COND_EQ, COND_HI, COND_HS, COND_LO,
+    COND_NE, R0, R1, R14, R15, R17, R9, SP, V0, V29, V30,
 };
 use super::frame_abi::{
     build_branch_edge, emit_branch_arg_moves, emit_darwin_sub32_ext, emit_edge_moves,
@@ -162,6 +162,173 @@ pub(super) fn emit_bounds_check(
     em.b_cond(COND_HS, trap_lbl);
 }
 
+/// Builds exact `(total_size, base_offset)` provenance for known `stack.alloc`, `stack.alloc.struct`,
+/// `val(@Struct)` params, `static.ptr`, and constant-offset derived pointers. Only called when
+/// `debug_checks == true` (zero compile/runtime cost in `--release`).
+fn collect_known_debug_bufs(
+    f: &Function,
+    info: &FunctionAnalysis,
+    struct_layouts: &HashMap<String, StructLayout>,
+    static_layout: &HashMap<String, (usize, usize)>,
+) -> HashMap<String, (usize, i64)> {
+    let mut map: HashMap<String, (usize, i64)> = HashMap::new();
+    for p in &f.params {
+        if let AbiType::ValStruct(ref sname) = p.abi_ty {
+            if let Some(l) = struct_layouts.get(sname.as_str()) {
+                map.insert(p.name.clone(), (l.size, 0));
+            }
+        }
+    }
+    for _ in 0..4 {
+        let prev = map.len();
+        for b in &f.blocks {
+            for inst in &b.insts {
+                match &inst.kind {
+                    InstKind::StackAlloc { dst, size, .. } => {
+                        map.entry(dst.clone()).or_insert((*size as usize, 0));
+                    }
+                    InstKind::StackAllocStruct { dst, struct_name } => {
+                        if let Some(l) = struct_layouts.get(struct_name.as_str()) {
+                            map.entry(dst.clone()).or_insert((l.size, 0));
+                        }
+                    }
+                    InstKind::StaticPtr { dst, name } => {
+                        if let Some(&(_, sz)) = static_layout.get(name.as_str()) {
+                            map.entry(dst.clone()).or_insert((sz, 0));
+                        }
+                    }
+                    InstKind::FieldPtr { dst, struct_name, field, base } => {
+                        if let (Some(&(sz, boff)), Some(fl)) = (
+                            map.get(base),
+                            struct_layouts
+                                .get(struct_name.as_str())
+                                .and_then(|l| l.field(field)),
+                        ) {
+                            if let Some(noff) = boff.checked_add(fl.offset as i64) {
+                                map.entry(dst.clone()).or_insert((sz, noff));
+                            }
+                        }
+                    }
+                    InstKind::FieldElemPtr { dst, struct_name, field, base, idx } => {
+                        if let (Some(&(sz, boff)), Some(fl), Some(&c_idx)) = (
+                            map.get(base),
+                            struct_layouts
+                                .get(struct_name.as_str())
+                                .and_then(|l| l.field(field)),
+                            info.const_i64_map.get(idx),
+                        ) {
+                            if let Some(stride) = fl.elem_stride() {
+                                if let Some(noff) = c_idx
+                                    .checked_mul(stride as i64)
+                                    .and_then(|d| d.checked_add(fl.offset as i64))
+                                    .and_then(|d| boff.checked_add(d))
+                                {
+                                    map.entry(dst.clone()).or_insert((sz, noff));
+                                }
+                            }
+                        }
+                    }
+                    InstKind::BinI64 { dst, op: BinOpI64::Add, lhs, rhs } => {
+                        if let (Some(&(sz, boff)), Some(&c)) =
+                            (map.get(lhs), info.const_i64_map.get(rhs))
+                        {
+                            if let Some(noff) = boff.checked_add(c) {
+                                map.entry(dst.clone()).or_insert((sz, noff));
+                            }
+                        } else if let (Some(&(sz, boff)), Some(&c)) =
+                            (map.get(rhs), info.const_i64_map.get(lhs))
+                        {
+                            if let Some(noff) = boff.checked_add(c) {
+                                map.entry(dst.clone()).or_insert((sz, noff));
+                            }
+                        }
+                    }
+                    InstKind::BinI64 { dst, op: BinOpI64::Sub, lhs, rhs } => {
+                        if let (Some(&(sz, boff)), Some(&c)) =
+                            (map.get(lhs), info.const_i64_map.get(rhs))
+                        {
+                            if let Some(noff) = boff.checked_sub(c) {
+                                map.entry(dst.clone()).or_insert((sz, noff));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if map.len() == prev {
+            break;
+        }
+    }
+    map
+}
+
+/// Emits a `--debug-checks` runtime bounds check (`E_BOUNDS`) for a memory access of `width` bytes
+/// at `base + off` when `base` has a statically known buffer size `(size, base_off)`.
+/// Clobbers only `R14`, `R15`, `R17` (preserves `R9` / `rb`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_known_buf_bounds_check(
+    em: &mut Emitter,
+    f: &Function,
+    info: &FunctionAnalysis,
+    known_bufs: &HashMap<String, (usize, i64)>,
+    base_var: &str,
+    off_var: Option<&str>,
+    width: usize,
+    line: usize,
+    file_off: u32,
+    fn_off: u32,
+    dbg: &mut Option<&mut DebugCollector>,
+    trap_stubs: &mut Vec<TrapStub>,
+) {
+    let Some(&(size, base_off)) = known_bufs.get(base_var) else {
+        return;
+    };
+    if width > size {
+        let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, line);
+        em.b(&lbl);
+        return;
+    }
+    let max_off = (size - width) as u64;
+    let const_off = match off_var {
+        None => Some(0i64),
+        Some(v) => info.const_i64_map.get(v).copied(),
+    };
+    if let Some(ov) = const_off {
+        let eff = (base_off as i128) + (ov as i128);
+        if eff < 0 || (eff as u128) > (max_off as u128) {
+            let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, line);
+            em.b(&lbl);
+        }
+        return;
+    }
+    let ov_name = off_var.unwrap();
+    let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_BOUNDS, line);
+    let ro = load_var_to_reg(em, info, ov_name, R14);
+    let eff_reg = if base_off == 0 {
+        ro
+    } else {
+        if let Some((imm12, sh, is_neg)) = encode_signed_imm12(base_off) {
+            if is_neg {
+                em.sub_imm_sh(R17, ro, imm12, sh);
+            } else {
+                em.add_imm_sh(R17, ro, imm12, sh);
+            }
+        } else {
+            em.mov_imm64(R15, base_off);
+            em.add_reg(R17, ro, R15);
+        }
+        R17
+    };
+    if let Some((imm12, sh)) = encode_uimm12(max_off as i64) {
+        em.cmp_imm_sh(eff_reg, imm12, sh);
+    } else {
+        em.mov_imm64(R15, max_off as i64);
+        em.cmp_reg(eff_reg, R15);
+    }
+    em.b_cond(COND_HI, &lbl);
+}
+
 pub(super) fn emit_div_zero_check(
     em: &mut Emitter,
     info: &FunctionAnalysis,
@@ -204,6 +371,11 @@ pub(super) fn emit_function(
         )
     } else {
         (0, 0)
+    };
+    let known_bufs = if debug_checks {
+        collect_known_debug_bufs(f, &info, struct_layouts, static_layout)
+    } else {
+        HashMap::new()
     };
     let mut trap_stubs: Vec<TrapStub> = Vec::new();
     let fn_start = em.byte_pos();
@@ -454,6 +626,7 @@ pub(super) fn emit_function(
                         f,
                         &info,
                         struct_layouts,
+                        &known_bufs,
                         inst,
                         debug_checks,
                         file_off,
@@ -500,6 +673,7 @@ pub(super) fn emit_function(
                         str_lens,
                         static_layout,
                         extern_static_got_map,
+                        &known_bufs,
                         inst,
                         debug_checks,
                         file_off,

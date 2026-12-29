@@ -14,7 +14,9 @@ use crate::macho::layout::{align_up, MachoImport, MachoKind, DYLIB_EXPORT_PREFIX
 use crate::sema::abi::{plan_fn_abi, AbiFnPlan, MAX_STACK_ARG_BYTES};
 use crate::sema::layout::compute_struct_layouts;
 
-use encode::{Emitter, BSS_OUT_BUF_OFF, OUT_BUF_CAP, R0, R1, R16, R19, R2, R9, X29};
+use encode::{
+    Emitter, BSS_OUT_BUF_OFF, DBG_ALLOC_BSS_LEN, OUT_BUF_CAP, R0, R1, R16, R19, R2, R9, X29,
+};
 use frame_abi::{AbiTables, VariadicExternSig};
 use isel::emit_function;
 use runtime::{emit_runtime_helpers, scan_runtime_needs};
@@ -24,6 +26,9 @@ pub(super) const TRAP_POST_FAILED: u32 = 1;
 pub(super) const TRAP_DIV_ZERO: u32 = 2;
 pub(super) const TRAP_NULL_PTR: u32 = 3;
 pub(super) const TRAP_BOUNDS: u32 = 4;
+pub(super) const TRAP_DOUBLE_FREE: u32 = 5;
+pub(super) const TRAP_INVALID_FREE: u32 = 6;
+pub(super) const TRAP_FREE_SIZE_MISMATCH: u32 = 7;
 
 #[derive(Debug, Clone, Default)]
 pub struct CompileOptions {
@@ -164,6 +169,9 @@ impl DebugCollector {
             ("__dbg_code_2", b"E_DIV_ZERO\0"),
             ("__dbg_code_3", b"E_NULL_PTR\0"),
             ("__dbg_code_4", b"E_BOUNDS\0"),
+            ("__dbg_code_5", b"E_DOUBLE_FREE\0"),
+            ("__dbg_code_6", b"E_INVALID_FREE\0"),
+            ("__dbg_code_7", b"E_FREE_SIZE_MISMATCH\0"),
             ("__dbg_j_prefix", b"{\"linc_trap\":\"\0"),
             ("__dbg_j_file", b"\",\"file\":\"\0"),
             ("__dbg_j_line", b"\",\"line\":\0"),
@@ -175,6 +183,8 @@ impl DebugCollector {
             ("__dbg_leak_prefix", b"{\"linc_leak\":{\"live_allocs\":\0"),
             ("__dbg_leak_bytes", b",\"live_bytes\":\0"),
             ("__dbg_leak_end", b"}}\n\0"),
+            ("__dbg_lsite_prefix", b"{\"linc_leak_site\":{\"file\":\"\0"),
+            ("__dbg_lsite_bytes", b"\",\"bytes\":\0"),
         ];
         for &(lbl, bytes) in static_frags {
             rodata_labels.push((lbl.to_string(), rodata.len()));
@@ -231,7 +241,7 @@ pub fn compile_program_with_options(
 
     let mut needs = scan_runtime_needs(prog);
     needs.debug_checks = opts.debug_checks;
-    let track_leaks = opts.debug_checks && (needs.alloc || needs.free);
+    let track_leaks = opts.debug_checks && (needs.alloc || needs.free || needs.mmap_ro);
     let needs_runtime_bss = needs.io_buf || needs.os_args || needs.os_env || track_leaks;
     let struct_layouts = compute_struct_layouts(&prog.structs).map_err(|ds| {
         ds.into_iter()
@@ -242,7 +252,12 @@ pub fn compile_program_with_options(
 
     // Lay out user `static @name:bytes[N]` buffers in `__DATA,__bss` (16-byte aligned).
     let mut cur_bss_off = if needs_runtime_bss {
-        align_up((BSS_OUT_BUF_OFF + OUT_BUF_CAP) as usize, 16)
+        let base = align_up((BSS_OUT_BUF_OFF + OUT_BUF_CAP) as usize, 16);
+        if track_leaks {
+            align_up(base + DBG_ALLOC_BSS_LEN, 16)
+        } else {
+            base
+        }
     } else {
         0
     };

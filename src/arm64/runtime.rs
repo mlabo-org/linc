@@ -1,9 +1,10 @@
 use crate::ir::{InstKind, Program};
 
+use super::{TRAP_DOUBLE_FREE, TRAP_FREE_SIZE_MISMATCH, TRAP_INVALID_FREE};
 use super::encode::{
-    Emitter, BSS_OUT_BUF_OFF, COND_GE, COND_HI, COND_HS, COND_LE, COND_LO, COND_LS, COND_NE,
-    OUT_BUF_CAP, R0, R1, R10, R11, R12, R13, R14, R15, R16, R19, R2, R20, R21, R22, R23, R24, R25,
-    R26, R27, R28, R3, R4, R5, R9, SP, X29, X30, XZR,
+    Emitter, BSS_OUT_BUF_OFF, COND_EQ, COND_GE, COND_HI, COND_HS, COND_LE, COND_LO, COND_LS,
+    COND_NE, DBG_ALLOC_BSS_OFF, DBG_ALLOC_SLOTS, OUT_BUF_CAP, R0, R1, R10, R11, R12, R13, R14, R15,
+    R16, R19, R2, R20, R21, R22, R23, R24, R25, R26, R27, R28, R3, R4, R5, R9, SP, X29, X30, XZR,
 };
 
 pub(super) struct RuntimeNeeds {
@@ -97,7 +98,10 @@ pub(super) fn emit_runtime_helpers(em: &mut Emitter, needs: &RuntimeNeeds) {
     if needs.os_env {
         emit_env_helper(em);
     }
-    let track_leaks = needs.debug_checks && (needs.alloc || needs.free);
+    let track_leaks = needs.debug_checks && (needs.alloc || needs.free || needs.mmap_ro);
+    if track_leaks && (needs.alloc || needs.mmap_ro) {
+        emit_dbg_track_alloc_helper(em);
+    }
     if needs.alloc {
         emit_alloc_helper(em, track_leaks);
     }
@@ -126,7 +130,7 @@ pub(super) fn emit_runtime_helpers(em: &mut Emitter, needs: &RuntimeNeeds) {
         emit_file_size_helper(em);
     }
     if needs.mmap_ro {
-        emit_mmap_ro_helper(em);
+        emit_mmap_ro_helper(em, track_leaks);
     }
     if needs.debug_checks {
         emit_panic_trap_helper(em, needs.io_buf);
@@ -230,14 +234,98 @@ fn emit_argv_helper(em: &mut Emitter) {
     em.ret();
 }
 
+/// `--debug-checks` spinlock-protected 512-slot BSS allocation tracker insert helper.
+/// Inputs: x0 = ptr, x1 = size, x2 = site_idx. Clobbers only x9..x15; preserves x0..x2, x19..x30.
+fn emit_dbg_track_alloc_helper(em: &mut Emitter) {
+    em.bind_symbol("__linc_dbg_track_alloc");
+    em.adrp_bss_off(R9, DBG_ALLOC_BSS_OFF);
+    let page_off = (DBG_ALLOC_BSS_OFF & 0xFFF) as u32;
+    if page_off != 0 {
+        em.add_imm(R9, R9, page_off);
+    }
+
+    // Acquire spinlock at [R9]
+    em.bind_label("__dbg_ta_lock");
+    em.movz(R10, 0, 0);
+    em.movz(R11, 1, 0);
+    em.casal_x(R10, R11, R9);
+    em.cbnz(R10, "__dbg_ta_lock");
+
+    // Update bss[4] = dbg_live_allocs, bss[5] = dbg_live_bytes under lock
+    em.adrp_bss(R10);
+    em.ldr_uoff(R11, R10, 4);
+    em.add_imm(R11, R11, 1);
+    em.str_uoff(R11, R10, 4);
+    em.ldr_uoff(R11, R10, 5);
+    em.add_reg(R11, R11, R1);
+    em.str_uoff(R11, R10, 5);
+
+    // Scan 512 slots at R9 + 16; reuse matching FREED tombstone for OS address reuse safety.
+    em.add_imm(R10, R9, 16);
+    em.movz(R11, DBG_ALLOC_SLOTS as u16, 0);
+    em.movz(R12, 0, 0); // first_empty
+    em.movz(R13, 0, 0); // first_freed
+
+    em.bind_label("__dbg_ta_loop");
+    em.cbz(R11, "__dbg_ta_pick");
+    em.ldr_uoff(R14, R10, 2); // state
+    em.cbnz(R14, "__dbg_ta_not_empty");
+    em.cbnz(R12, "__dbg_ta_next");
+    em.mov_reg(R12, R10);
+    em.b("__dbg_ta_next");
+
+    em.bind_label("__dbg_ta_not_empty");
+    em.cmp_imm(R14, 2);
+    em.b_cond(COND_NE, "__dbg_ta_next");
+    em.ldr_uoff(R15, R10, 0); // slot.ptr
+    em.cmp_reg(R15, R0);
+    em.b_cond(COND_EQ, "__dbg_ta_store"); // exact same-address tombstone reuse
+    em.cbnz(R13, "__dbg_ta_next");
+    em.mov_reg(R13, R10);
+
+    em.bind_label("__dbg_ta_next");
+    em.add_imm(R10, R10, 32);
+    em.sub_imm(R11, R11, 1);
+    em.b("__dbg_ta_loop");
+
+    em.bind_label("__dbg_ta_pick");
+    em.cbz(R12, "__dbg_ta_try_freed");
+    em.mov_reg(R10, R12);
+    em.b("__dbg_ta_store");
+
+    em.bind_label("__dbg_ta_try_freed");
+    em.cbz(R13, "__dbg_ta_overflow");
+    em.mov_reg(R10, R13);
+
+    em.bind_label("__dbg_ta_store");
+    em.str_uoff(R0, R10, 0); // ptr
+    em.str_uoff(R1, R10, 1); // size
+    em.movz(R14, 1, 0);
+    em.str_uoff(R14, R10, 2); // state = LIVE
+    em.str_uoff(R2, R10, 3);  // site_idx
+    em.b("__dbg_ta_unlock");
+
+    em.bind_label("__dbg_ta_overflow");
+    em.ldr_uoff(R14, R9, 1); // dbg_table_overflow
+    em.add_imm(R14, R14, 1);
+    em.str_uoff(R14, R9, 1);
+
+    em.bind_label("__dbg_ta_unlock");
+    em.stlr_x(XZR, R9);
+    em.ret();
+}
+
 fn emit_alloc_helper(em: &mut Emitter, track_leaks: bool) {
     // mmap(NULL, size, PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002, -1, 0)
+    // When track_leaks: x0 = size, x1 = site_idx.
     em.bind_symbol("__linc_alloc");
     em.cmp_imm(R0, 0);
     em.b_cond(COND_LE, "__alloc_fail");
     if track_leaks {
         em.stp_pair_pre(R19, R20);
-        em.mov_reg(R19, R0); // preserve requested size across Darwin syscall
+        em.stp_pair_pre(R21, X30);
+        em.mov_reg(R19, R0); // preserve requested size
+        em.mov_reg(R20, R1); // preserve site_idx
     }
     em.mov_reg(R1, R0);     // len
     em.movz(R0, 0, 0);      // addr = NULL
@@ -249,6 +337,7 @@ fn emit_alloc_helper(em: &mut Emitter, track_leaks: bool) {
     em.svc_darwin();
     em.b_cond(COND_LO, "__alloc_ok");
     if track_leaks {
+        em.ldp_pair_post(R21, X30);
         em.ldp_pair_post(R19, R20);
     }
     em.bind_label("__alloc_fail");
@@ -256,12 +345,12 @@ fn emit_alloc_helper(em: &mut Emitter, track_leaks: bool) {
     em.ret();
     em.bind_label("__alloc_ok");
     if track_leaks {
-        em.adrp_bss(R10);
-        em.add_imm(R11, R10, 32); // bss[4] = dbg_live_allocs
-        em.movz(R12, 1, 0);
-        em.ldaddal_x(R12, XZR, R11);
-        em.add_imm(R11, R10, 40); // bss[5] = dbg_live_bytes
-        em.ldaddal_x(R19, XZR, R11);
+        em.mov_reg(R21, R0); // save returned ptr
+        em.mov_reg(R1, R19);
+        em.mov_reg(R2, R20);
+        em.bl("__linc_dbg_track_alloc");
+        em.mov_reg(R0, R21);
+        em.ldp_pair_post(R21, X30);
         em.ldp_pair_post(R19, R20);
     }
     em.ret();
@@ -270,22 +359,103 @@ fn emit_alloc_helper(em: &mut Emitter, track_leaks: bool) {
 fn emit_free_helper(em: &mut Emitter, track_leaks: bool) {
     em.bind_symbol("__linc_free");
     em.cbz(R0, "__free_done");
-    if track_leaks {
-        em.stp_pair_pre(R19, R20);
-        em.mov_reg(R19, R1); // preserve freed size across Darwin syscall
+    if !track_leaks {
+        em.movz(R16, 73, 0); // SYS_munmap
+        em.svc_darwin();
+        em.bind_label("__free_done");
+        em.ret();
+        return;
     }
-    em.movz(R16, 73, 0); // SYS_munmap
+
+    // `--debug-checks` leaf validator: x0=ptr, x1=size, x2=site_idx, x29=caller FP (preserved!).
+    em.adrp_bss_off(R9, DBG_ALLOC_BSS_OFF);
+    let page_off = (DBG_ALLOC_BSS_OFF & 0xFFF) as u32;
+    if page_off != 0 {
+        em.add_imm(R9, R9, page_off);
+    }
+
+    // Acquire spinlock at [R9]
+    em.bind_label("__dbg_fr_lock");
+    em.movz(R10, 0, 0);
+    em.movz(R11, 1, 0);
+    em.casal_x(R10, R11, R9);
+    em.cbnz(R10, "__dbg_fr_lock");
+
+    // Scan 512 slots at R9 + 16
+    em.add_imm(R10, R9, 16);
+    em.movz(R11, DBG_ALLOC_SLOTS as u16, 0);
+    em.movz(R12, 0, 0); // found_freed
+
+    em.bind_label("__dbg_fr_loop");
+    em.cbz(R11, "__dbg_fr_not_found");
+    em.ldr_uoff(R13, R10, 2); // state
+    em.cbz(R13, "__dbg_fr_next");
+    em.ldr_uoff(R14, R10, 0); // slot.ptr
+    em.cmp_reg(R14, R0);
+    em.b_cond(COND_NE, "__dbg_fr_next");
+    em.cmp_imm(R13, 1);
+    em.b_cond(COND_EQ, "__dbg_fr_live");
+    em.movz(R12, 1, 0); // found_freed = 1
+
+    em.bind_label("__dbg_fr_next");
+    em.add_imm(R10, R10, 32);
+    em.sub_imm(R11, R11, 1);
+    em.b("__dbg_fr_loop");
+
+    em.bind_label("__dbg_fr_live");
+    em.ldr_uoff(R14, R10, 1); // slot.size
+    em.cmp_reg(R14, R1);
+    em.b_cond(COND_NE, "__dbg_fr_size_mismatch");
+    em.movz(R14, 2, 0);
+    em.str_uoff(R14, R10, 2); // mark FREED
+    em.adrp_bss(R13);
+    em.ldr_uoff(R14, R13, 4);
+    em.sub_imm(R14, R14, 1);
+    em.str_uoff(R14, R13, 4);
+    em.ldr_uoff(R14, R13, 5);
+    em.sub_reg(R14, R14, R1);
+    em.str_uoff(R14, R13, 5);
+    em.stlr_x(XZR, R9);
+    em.movz(R16, 73, 0); // SYS_munmap(x0=ptr, x1=size)
     em.svc_darwin();
-    if track_leaks {
-        em.adrp_bss(R10);
-        em.add_imm(R11, R10, 32); // bss[4] = dbg_live_allocs
-        em.movn(R12, 0, 0);       // -1
-        em.ldaddal_x(R12, XZR, R11);
-        em.add_imm(R11, R10, 40); // bss[5] = dbg_live_bytes
-        em.neg_reg(R12, R19);     // -size
-        em.ldaddal_x(R12, XZR, R11);
-        em.ldp_pair_post(R19, R20);
-    }
+    em.b("__free_done");
+
+    em.bind_label("__dbg_fr_not_found");
+    em.cbnz(R12, "__dbg_fr_double");
+    em.ldr_uoff(R14, R9, 1); // dbg_table_overflow
+    em.cbz(R14, "__dbg_fr_invalid");
+    em.sub_imm(R14, R14, 1);
+    em.str_uoff(R14, R9, 1);
+    em.adrp_bss(R13);
+    em.ldr_uoff(R14, R13, 4);
+    em.sub_imm(R14, R14, 1);
+    em.str_uoff(R14, R13, 4);
+    em.ldr_uoff(R14, R13, 5);
+    em.sub_reg(R14, R14, R1);
+    em.str_uoff(R14, R13, 5);
+    em.stlr_x(XZR, R9);
+    em.movz(R16, 73, 0);
+    em.svc_darwin();
+    em.b("__free_done");
+
+    em.bind_label("__dbg_fr_size_mismatch");
+    em.stlr_x(XZR, R9);
+    em.mov_reg(R1, R2);
+    em.movz(R0, TRAP_FREE_SIZE_MISMATCH as u16, 0);
+    em.b("__linc_panic_trap");
+
+    em.bind_label("__dbg_fr_double");
+    em.stlr_x(XZR, R9);
+    em.mov_reg(R1, R2);
+    em.movz(R0, TRAP_DOUBLE_FREE as u16, 0);
+    em.b("__linc_panic_trap");
+
+    em.bind_label("__dbg_fr_invalid");
+    em.stlr_x(XZR, R9);
+    em.mov_reg(R1, R2);
+    em.movz(R0, TRAP_INVALID_FREE as u16, 0);
+    em.b("__linc_panic_trap");
+
     em.bind_label("__free_done");
     em.ret();
 }
@@ -383,9 +553,17 @@ fn emit_file_size_helper(em: &mut Emitter) {
     em.ret();
 }
 
-fn emit_mmap_ro_helper(em: &mut Emitter) {
-    // x0=fd, x1=len -> mmap(NULL, len, PROT_READ=1, MAP_PRIVATE=2, fd, 0)
+fn emit_mmap_ro_helper(em: &mut Emitter, track_leaks: bool) {
+    // x0=fd, x1=len (, x2=site_idx when track_leaks) -> mmap(NULL, len, PROT_READ=1, MAP_PRIVATE=2, fd, 0)
     em.bind_symbol("__linc_mmap_ro");
+    em.cmp_imm(R1, 0);
+    em.b_cond(COND_LE, "__mmap_ro_einval");
+    if track_leaks {
+        em.stp_pair_pre(R19, R20);
+        em.stp_pair_pre(R21, X30);
+        em.mov_reg(R19, R1); // len
+        em.mov_reg(R20, R2); // site_idx
+    }
     em.mov_reg(R4, R0);   // fd
     em.movz(R0, 0, 0);    // addr = NULL
     em.movz(R2, 1, 0);    // PROT_READ
@@ -395,7 +573,26 @@ fn emit_mmap_ro_helper(em: &mut Emitter) {
     em.svc_darwin();
     em.b_cond(COND_LO, "__mmap_ro_ok");
     em.neg_reg(R0, R0);
+    if track_leaks {
+        em.ldp_pair_post(R21, X30);
+        em.ldp_pair_post(R19, R20);
+    }
+    em.ret();
+    em.bind_label("__mmap_ro_einval");
+    em.movn(R0, 21, 0); // -22 (-EINVAL), matching reference VM
+    em.ret();
     em.bind_label("__mmap_ro_ok");
+    if track_leaks {
+        em.cbz(R0, "__mmap_ro_done"); // defense-in-depth: never track NULL
+        em.mov_reg(R21, R0);
+        em.mov_reg(R1, R19);
+        em.mov_reg(R2, R20);
+        em.bl("__linc_dbg_track_alloc");
+        em.mov_reg(R0, R21);
+        em.bind_label("__mmap_ro_done");
+        em.ldp_pair_post(R21, X30);
+        em.ldp_pair_post(R19, R20);
+    }
     em.ret();
 }
 
@@ -601,7 +798,22 @@ fn emit_panic_trap_helper(em: &mut Emitter, has_io_buf: bool) {
     em.adr_long(R9, "__dbg_code_3");
     em.b("__panic_c_emit");
     em.bind_label("__panic_c4");
+    em.cmp_imm(R19, 4);
+    em.b_cond(COND_NE, "__panic_c5");
     em.adr_long(R9, "__dbg_code_4");
+    em.b("__panic_c_emit");
+    em.bind_label("__panic_c5");
+    em.cmp_imm(R19, 5);
+    em.b_cond(COND_NE, "__panic_c6");
+    em.adr_long(R9, "__dbg_code_5");
+    em.b("__panic_c_emit");
+    em.bind_label("__panic_c6");
+    em.cmp_imm(R19, 6);
+    em.b_cond(COND_NE, "__panic_c7");
+    em.adr_long(R9, "__dbg_code_6");
+    em.b("__panic_c_emit");
+    em.bind_label("__panic_c7");
+    em.adr_long(R9, "__dbg_code_7");
     em.bind_label("__panic_c_emit");
     em.bl("__panic_puts");
 
@@ -738,7 +950,8 @@ fn emit_panic_trap_helper(em: &mut Emitter, has_io_buf: bool) {
 
 /// `--debug-checks` exit-time heap leak reporter.
 /// Silent when live_allocs <= 0 && live_bytes <= 0; otherwise writes
-/// `{"linc_leak":{"live_allocs":N,"live_bytes":B}}\n` to stderr (`fd = 2`).
+/// `{"linc_leak":{"live_allocs":N,"live_bytes":B}}\n` followed by per-site
+/// `{"linc_leak_site":{"file":"...","line":L,"fn":"@...","bytes":B}}\n` lines to stderr (`fd = 2`).
 fn emit_leak_report_helper(em: &mut Emitter) {
     em.bind_symbol("__linc_leak_report");
     em.adrp_bss(R9);
@@ -755,7 +968,10 @@ fn emit_leak_report_helper(em: &mut Emitter) {
     em.stp_fp_lr_pre();
     em.mov_from_sp(X29);
     em.stp_pair_pre(R19, R20);
-    em.stp_pair_pre(R24, R25);
+    em.stp_pair_pre(R21, R22);
+    em.stp_pair_pre(R23, R24);
+    em.stp_pair_pre(R25, R26);
+    em.stp_pair_pre(R27, R28);
 
     // Clamp negative counters to 0 before unsigned formatting.
     em.cmp_imm(R10, 0);
@@ -776,6 +992,7 @@ fn emit_leak_report_helper(em: &mut Emitter) {
     em.mov_from_sp(R24);
     em.movz(R25, 0, 0);
 
+    // 1. Backward-compatible summary line: {"linc_leak":{"live_allocs":N,"live_bytes":B}}\n
     em.adr_long(R9, "__dbg_leak_prefix");
     em.bl("__panic_puts");
     em.mov_reg(R9, R19);
@@ -787,6 +1004,56 @@ fn emit_leak_report_helper(em: &mut Emitter) {
     em.adr_long(R9, "__dbg_leak_end");
     em.bl("__panic_puts");
 
+    // 2. Per-site lines from 512-slot BSS table: {"linc_leak_site":{"file":"...","line":L,"fn":"@...","bytes":B}}\n
+    em.adrp_bss_off(R21, DBG_ALLOC_BSS_OFF);
+    let page_off = (DBG_ALLOC_BSS_OFF & 0xFFF) as u32;
+    if page_off != 0 {
+        em.add_imm(R21, R21, page_off);
+    }
+    em.add_imm(R21, R21, 16); // table_base
+    em.movz(R22, DBG_ALLOC_SLOTS as u16, 0);
+    em.adr_long(R23, "__linc_dbg_strings");
+    em.adr_long(R26, "__linc_dbg_sites");
+
+    em.bind_label("__leak_site_loop");
+    em.cbz(R22, "__leak_flush");
+    em.ldr_uoff(R9, R21, 2); // state
+    em.cmp_imm(R9, 1);       // LIVE?
+    em.b_cond(COND_NE, "__leak_site_next");
+
+    em.ldr_uoff(R28, R21, 1); // bytes
+    em.ldr_uoff(R9, R21, 3);  // site_idx
+    em.movz(R10, 12, 0);
+    em.mul_reg(R9, R9, R10);
+    em.add_reg(R27, R26, R9); // &__linc_dbg_sites[site_idx]
+
+    em.adr_long(R9, "__dbg_lsite_prefix");
+    em.bl("__panic_puts");
+    em.ldrw_imm(R9, R27, 0); // file_off
+    em.add_reg(R9, R23, R9);
+    em.bl("__panic_puts");
+    em.adr_long(R9, "__dbg_j_line");
+    em.bl("__panic_puts");
+    em.ldrw_imm(R9, R27, 1); // line
+    em.bl("__panic_put_u32");
+    em.adr_long(R9, "__dbg_j_fn");
+    em.bl("__panic_puts");
+    em.ldrw_imm(R9, R27, 2); // fn_off
+    em.add_reg(R9, R23, R9);
+    em.bl("__panic_puts");
+    em.adr_long(R9, "__dbg_lsite_bytes");
+    em.bl("__panic_puts");
+    em.mov_reg(R9, R28); // bytes
+    em.bl("__panic_put_u32");
+    em.adr_long(R9, "__dbg_leak_end");
+    em.bl("__panic_puts");
+
+    em.bind_label("__leak_site_next");
+    em.add_imm(R21, R21, 32);
+    em.sub_imm(R22, R22, 1);
+    em.b("__leak_site_loop");
+
+    em.bind_label("__leak_flush");
     em.cbz(R25, "__leak_cleanup");
     em.movz(R0, 2, 0);
     em.mov_reg(R1, R24);
@@ -797,7 +1064,10 @@ fn emit_leak_report_helper(em: &mut Emitter) {
     em.bind_label("__leak_cleanup");
     em.add_imm_sh(SP, SP, 1, true);
     em.add_imm(SP, SP, 32);
-    em.ldp_pair_post(R24, R25);
+    em.ldp_pair_post(R27, R28);
+    em.ldp_pair_post(R25, R26);
+    em.ldp_pair_post(R23, R24);
+    em.ldp_pair_post(R21, R22);
     em.ldp_pair_post(R19, R20);
     em.ldp_fp_lr_post();
     em.bind_label("__leak_ret");

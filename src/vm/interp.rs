@@ -100,13 +100,13 @@ impl<'a> VmState<'a> {
         for sc in &prog.strings {
             let mut bytes = sc.value.as_bytes().to_vec();
             bytes.push(0);
-            let ptr = st.alloc_region(bytes, false);
+            let ptr = st.alloc_static_region(bytes, false);
             st.str_ptrs.insert(sc.name.as_str(), ptr);
         }
 
         // Pre-populate zero-initialized writable static global buffers (matching __DATA,__bss).
         for sd in &prog.statics {
-            let ptr = st.alloc_region(vec![0u8; sd.size], true);
+            let ptr = st.alloc_static_region(vec![0u8; sd.size], true);
             st.static_ptrs.insert(sd.name.as_str(), ptr);
             st.static_lens.insert(sd.name.as_str(), sd.size as i64);
         }
@@ -115,15 +115,19 @@ impl<'a> VmState<'a> {
         for arg in cli_args {
             let mut bytes = arg.as_bytes().to_vec();
             bytes.push(0);
-            let ptr = st.alloc_region(bytes, false);
+            let ptr = st.alloc_static_region(bytes, false);
             st.argv_ptrs.push(ptr);
         }
 
         st
     }
 
-    fn alloc_region(&mut self, data: Vec<u8>, writable: bool) -> i64 {
-        self.alloc_region_with_kind(data, writable, MemRegionKind::Global)
+    fn alloc_static_region(&mut self, data: Vec<u8>, writable: bool) -> i64 {
+        self.alloc_region_with_kind(data, writable, MemRegionKind::Static)
+    }
+
+    fn alloc_heap_region(&mut self, data: Vec<u8>, writable: bool) -> i64 {
+        self.alloc_region_with_kind(data, writable, MemRegionKind::Heap)
     }
 
     fn alloc_frame_region(&mut self, size: usize, frame_id: u64) -> i64 {
@@ -146,15 +150,40 @@ impl<'a> VmState<'a> {
         base as i64
     }
 
-    fn free_region(&mut self, ptr: i64) {
+    fn free_region(&mut self, ptr: i64, size: i64) -> Result<(), String> {
+        if ptr == 0 {
+            return Ok(());
+        }
         let u = ptr as u64;
-        for r in &mut self.regions {
-            if !r.freed && r.kind == MemRegionKind::Global && r.base == u {
+        for r in self.regions.iter_mut().rev() {
+            if r.base == u {
+                if r.kind != MemRegionKind::Heap {
+                    return Err(format!(
+                        "E_INVALID_FREE: mem.free on non-heap ({:?}) pointer 0x{:x}",
+                        r.kind, u
+                    ));
+                }
+                if r.freed {
+                    return Err(format!(
+                        "E_DOUBLE_FREE: duplicate mem.free on heap pointer 0x{:x}",
+                        u
+                    ));
+                }
+                if size != r.orig_len as i64 {
+                    return Err(format!(
+                        "E_FREE_SIZE_MISMATCH: mem.free size {} does not match allocation size {} at 0x{:x}",
+                        size, r.orig_len, u
+                    ));
+                }
                 r.freed = true;
                 r.data.clear();
-                return;
+                return Ok(());
             }
         }
+        Err(format!(
+            "E_INVALID_FREE: mem.free on unknown or interior pointer 0x{:x}",
+            u
+        ))
     }
 
     fn free_frame_regions(&mut self, frame_id: u64) {
@@ -166,15 +195,23 @@ impl<'a> VmState<'a> {
         }
     }
 
-    fn check_dangling_frame_region(r: &MemRegion, addr: u64) -> Result<(), String> {
-        if matches!(r.kind, MemRegionKind::FrameLocal(_))
-            && addr >= r.base
-            && (addr - r.base) < (r.orig_len as u64)
-        {
-            return Err(format!(
-                "E_DANGLING_STACK_PTR: dereference of freed stack.alloc pointer at 0x{:x}",
-                addr
-            ));
+    fn check_freed_region(r: &MemRegion, addr: u64) -> Result<(), String> {
+        if addr >= r.base && (addr - r.base) < (r.orig_len as u64) {
+            match r.kind {
+                MemRegionKind::FrameLocal(_) => {
+                    return Err(format!(
+                        "E_DANGLING_STACK_PTR: dereference of freed stack.alloc pointer at 0x{:x}",
+                        addr
+                    ));
+                }
+                MemRegionKind::Heap => {
+                    return Err(format!(
+                        "E_USE_AFTER_FREE: dereference of freed heap pointer at 0x{:x}",
+                        addr
+                    ));
+                }
+                MemRegionKind::Static => {}
+            }
         }
         Ok(())
     }
@@ -182,7 +219,7 @@ impl<'a> VmState<'a> {
     fn find_region(&self, addr: u64, len: usize) -> Result<(&MemRegion, usize), String> {
         for r in self.regions.iter().rev() {
             if r.freed {
-                Self::check_dangling_frame_region(r, addr)?;
+                Self::check_freed_region(r, addr)?;
                 continue;
             }
             if addr >= r.base {
@@ -198,7 +235,7 @@ impl<'a> VmState<'a> {
     fn find_region_mut(&mut self, addr: u64, len: usize) -> Result<(&mut MemRegion, usize), String> {
         for r in self.regions.iter_mut().rev() {
             if r.freed {
-                Self::check_dangling_frame_region(r, addr)?;
+                Self::check_freed_region(r, addr)?;
                 continue;
             }
             if addr >= r.base {
@@ -306,7 +343,7 @@ impl<'a> VmState<'a> {
         let addr = ptr as u64;
         for r in self.regions.iter().rev() {
             if r.freed {
-                Self::check_dangling_frame_region(r, addr)?;
+                Self::check_freed_region(r, addr)?;
                 continue;
             }
             if addr >= r.base && (addr - r.base) < (r.data.len() as u64) {
@@ -329,7 +366,7 @@ impl<'a> VmState<'a> {
         let addr = ptr as u64;
         for r in self.regions.iter().rev() {
             if r.freed {
-                Self::check_dangling_frame_region(r, addr)?;
+                Self::check_freed_region(r, addr)?;
                 continue;
             }
             if addr >= r.base && (addr - r.base) < (r.data.len() as u64) {
@@ -669,13 +706,14 @@ fn exec_fn_body<'a>(
                     let ptr = if sz <= 0 {
                         0
                     } else {
-                        st.alloc_region(vec![0u8; sz as usize], true)
+                        st.alloc_heap_region(vec![0u8; sz as usize], true)
                     };
                     env.insert(dst.as_str(), VmVal::I64(ptr));
                 }
-                InstKind::MemFree { ptr, .. } => {
+                InstKind::MemFree { ptr, size } => {
                     let p = expect_i64(&env, ptr)?;
-                    st.free_region(p);
+                    let sz = expect_i64(&env, size)?;
+                    st.free_region(p, sz)?;
                 }
                 InstKind::MemLoadI8 { dst, base, off } => {
                     let b = expect_i64(&env, base)?;
@@ -732,7 +770,7 @@ fn exec_fn_body<'a>(
                     } else if let Ok(val) = std::env::var(&key) {
                         let mut bytes = val.into_bytes();
                         bytes.push(0);
-                        let reg_ptr = st.alloc_region(bytes, false);
+                        let reg_ptr = st.alloc_static_region(bytes, false);
                         st.env_ptrs.insert(key, reg_ptr);
                         reg_ptr
                     } else {
@@ -864,7 +902,7 @@ fn exec_fn_body<'a>(
                         };
                         let _ = file.seek(SeekFrom::Start(saved_pos));
                         match mapped_bytes {
-                            Some(bytes) => st.alloc_region(bytes, false),
+                            Some(bytes) => st.alloc_heap_region(bytes, false),
                             None => -5,
                         }
                     } else {

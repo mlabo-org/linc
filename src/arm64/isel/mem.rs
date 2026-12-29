@@ -10,7 +10,43 @@ use super::super::frame_abi::{
     store_reg_to_loc, store_vreg_to_loc, FrameLayout,
 };
 use super::super::regalloc::FunctionAnalysis;
-use super::{emit_null_check_mem, emit_null_check_ptr, push_trap_stub, TrapStub};
+use super::{
+    emit_known_buf_bounds_check, emit_null_check_mem, emit_null_check_ptr, push_trap_stub, TrapStub,
+};
+
+#[allow(clippy::too_many_arguments)]
+fn emit_mem_debug_checks(
+    em: &mut Emitter,
+    f: &Function,
+    info: &FunctionAnalysis,
+    known_bufs: &HashMap<String, (usize, i64)>,
+    rb: u32,
+    base: &str,
+    off: &str,
+    width: usize,
+    line: usize,
+    file_off: u32,
+    fn_off: u32,
+    dbg: &mut Option<&mut DebugCollector>,
+    trap_stubs: &mut Vec<TrapStub>,
+) {
+    emit_known_buf_bounds_check(
+        em,
+        f,
+        info,
+        known_bufs,
+        base,
+        Some(off),
+        width,
+        line,
+        file_off,
+        fn_off,
+        dbg,
+        trap_stubs,
+    );
+    let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, line);
+    emit_null_check_mem(em, info, rb, off, &lbl);
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_mem_inst(
@@ -21,6 +57,7 @@ pub(super) fn emit_mem_inst(
     str_lens: &HashMap<String, usize>,
     static_layout: &HashMap<String, (usize, usize)>,
     extern_static_got_map: &HashMap<String, usize>,
+    known_bufs: &HashMap<String, (usize, i64)>,
     inst: &Inst,
     debug_checks: bool,
     file_off: u32,
@@ -58,8 +95,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadU8 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 1, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -77,8 +113,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreU8 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 1, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let rv = load_var_to_reg(em, info, val, R15);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -93,8 +128,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadU16 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 2, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -112,8 +146,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreU16 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 2, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let rv = load_var_to_reg(em, info, val, R15);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -128,8 +161,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadU32 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 4, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -147,8 +179,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreU32 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 4, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let rv = load_var_to_reg(em, info, val, R15);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -163,8 +194,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadF64 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let fd = dst_freg_or(dst_loc, V29);
@@ -182,8 +212,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreF64 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let fv = load_f64_to_freg(em, info, val, V29);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -198,8 +227,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadF32 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 4, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let fd = dst_f32reg_or(dst_loc, V29);
@@ -217,8 +245,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreF32 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 4, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let fv = load_f32_to_f32reg(em, info, val, V29);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -233,8 +260,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadI8 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 1, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -252,8 +278,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadI16 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 2, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -271,8 +296,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadI32 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 4, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -290,8 +314,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemLoadI64 { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let dreg = dst_reg_or(dst_loc, R9);
@@ -309,8 +332,7 @@ pub(super) fn emit_mem_inst(
         InstKind::MemStoreI64 { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let rv = load_var_to_reg(em, info, val, R15);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -325,8 +347,7 @@ pub(super) fn emit_mem_inst(
         InstKind::V128Load { dst, base, off } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 16, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let Some(&dst_loc) = info.locs.get(dst) else { return Ok(()) };
             let vd = dst_vreg_or(dst_loc, V29);
@@ -344,8 +365,7 @@ pub(super) fn emit_mem_inst(
         InstKind::V128Store { base, off, val } => {
             let rb = load_var_to_reg(em, info, base, R9);
             if debug_checks {
-                let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
-                emit_null_check_mem(em, info, rb, off, &lbl);
+                emit_mem_debug_checks(em, f, info, known_bufs, rb, base, off, 16, inst.line, file_off, fn_off, dbg, trap_stubs);
             }
             let vv = load_v128_to_vreg(em, info, val, V29);
             if let Some(&ov) = info.const_i64_map.get(off) {
@@ -392,6 +412,7 @@ pub(super) fn emit_mem_inst(
         InstKind::AtomicLoadI64 { dst, addr } => {
             let ra = load_var_to_reg(em, info, addr, R9);
             if debug_checks {
+                emit_known_buf_bounds_check(em, f, info, known_bufs, addr, None, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, ra, &lbl);
             }
@@ -403,6 +424,7 @@ pub(super) fn emit_mem_inst(
         InstKind::AtomicStoreI64 { addr, val } => {
             let ra = load_var_to_reg(em, info, addr, R9);
             if debug_checks {
+                emit_known_buf_bounds_check(em, f, info, known_bufs, addr, None, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, ra, &lbl);
             }
@@ -412,6 +434,7 @@ pub(super) fn emit_mem_inst(
         InstKind::AtomicAddI64 { dst, addr, delta } => {
             let ra = load_var_to_reg(em, info, addr, R9);
             if debug_checks {
+                emit_known_buf_bounds_check(em, f, info, known_bufs, addr, None, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, ra, &lbl);
             }
@@ -429,6 +452,7 @@ pub(super) fn emit_mem_inst(
         InstKind::AtomicXchgI64 { dst, addr, val } => {
             let ra = load_var_to_reg(em, info, addr, R9);
             if debug_checks {
+                emit_known_buf_bounds_check(em, f, info, known_bufs, addr, None, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, ra, &lbl);
             }
@@ -446,6 +470,7 @@ pub(super) fn emit_mem_inst(
         InstKind::AtomicCasI64 { dst, addr, expected, desired } => {
             let ra = load_var_to_reg(em, info, addr, R14);
             if debug_checks {
+                emit_known_buf_bounds_check(em, f, info, known_bufs, addr, None, 8, inst.line, file_off, fn_off, dbg, trap_stubs);
                 let lbl = push_trap_stub(dbg, trap_stubs, &f.name, file_off, fn_off, TRAP_NULL_PTR, inst.line);
                 emit_null_check_ptr(em, ra, &lbl);
             }

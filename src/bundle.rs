@@ -436,6 +436,9 @@ fn render_info_plist(
         if let Some(ref su) = st.switch_usage {
             push_plist_str_indent(&mut xml, "\t\t", "SwitchUsage", su);
         }
+        if let Some(ref bc) = st.build_cmd {
+            push_plist_str_indent(&mut xml, "\t\t", "BuildCmd", bc);
+        }
         push_plist_str_indent(&mut xml, "\t\t", "Entry", &st.entry);
         push_plist_str_indent(&mut xml, "\t\t", "SourceRoot", &st.source_root);
         if let Some(ref rev) = st.source_git_rev {

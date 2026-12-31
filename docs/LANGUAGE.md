@@ -168,6 +168,17 @@ resources = ["assets/index.html"]
 frameworks = ["build/libplugin.dylib"]
 high_resolution = true
 menu_bar_only = false
+
+[meta] # optional build provenance stamped into Mach-O `__TEXT,__linc_meta` & `Info.plist` `LincMetadata`
+capability = "my-app"
+description = "Short description of the tool"
+role = "prod"                        # "prod" | "ab" | "experiment"
+replaces = "rust"                    # optional alternate implementation kind
+build_cmd = "scripts/build.sh"       # optional canonical rebuild script path inside repo
+switch_cmd = "~/.local/bin/my-switch"
+switch_modes = ["linc", "rust"]
+switch_usage = "my-switch status|linc|rust"
+switch_notes = "Optional switcher notes"
 ```
 
-Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, generate `Info.plist`, and ad-hoc sign inside-out (`codesign -s -`).
+Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stamp `__TEXT,__linc_meta` and `Info.plist` `LincMetadata`, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, and ad-hoc sign inside-out (`codesign -s -`). Inspect any emitted binary or `.app` bundle with `linc inspect <target> [--json]`.

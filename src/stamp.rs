@@ -28,6 +28,7 @@ pub struct BuildStamp {
     pub switch_modes: Vec<String>,
     pub switch_usage: Option<String>,
     pub switch_notes: Option<String>,
+    pub build_cmd: Option<String>,
     pub kind: String,
     pub profile: String,
     pub opt: bool,
@@ -108,6 +109,7 @@ impl BuildStamp {
             switch_modes: spec.meta.switch_modes.clone(),
             switch_usage: spec.meta.switch_usage.clone(),
             switch_notes: spec.meta.switch_notes.clone(),
+            build_cmd: spec.meta.build_cmd.clone(),
             kind: kind.to_string(),
             profile: profile.to_string(),
             opt,
@@ -164,6 +166,7 @@ impl BuildStamp {
         out.push(']');
         push_opt_str(&mut out, "switch_usage", self.switch_usage.as_deref());
         push_opt_str(&mut out, "switch_notes", self.switch_notes.as_deref());
+        push_opt_str(&mut out, "build_cmd", self.build_cmd.as_deref());
         out.push_str(&format!(",\"kind\":{}", json_str(&self.kind)));
         out.push_str(&format!(",\"profile\":{}", json_str(&self.profile)));
         out.push_str(&format!(",\"opt\":{}", self.opt));

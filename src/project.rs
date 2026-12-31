@@ -50,6 +50,7 @@ pub struct MetaSpec {
     pub switch_modes: Vec<String>,
     pub switch_usage: Option<String>,
     pub switch_notes: Option<String>,
+    pub build_cmd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -553,6 +554,16 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
                         ));
                     }
                     meta_spec.switch_notes = Some(s);
+                }
+                "build_cmd" => {
+                    let s = expect_nonempty_str(val, "build_cmd", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `build_cmd` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.build_cmd = Some(s);
                 }
                 _ => {
                     return Err(format!(

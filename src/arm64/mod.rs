@@ -35,6 +35,7 @@ pub struct CompileOptions {
     pub debug_checks: bool,
     pub rpaths: Vec<String>,
     pub dylib_install_name: Option<String>,
+    pub meta_len: usize,
 }
 
 pub(super) struct DebugPcEntry {
@@ -534,6 +535,7 @@ pub fn compile_program_with_options(
         bss_size,
         &opts.rpaths,
         &macho_kind,
+        opts.meta_len,
     )?;
 
     if is_dylib {

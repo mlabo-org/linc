@@ -1,11 +1,13 @@
 mod arm64;
 mod bundle;
 mod frontend;
+mod inspect;
 mod ir;
 mod macho;
 mod opt;
 mod project;
 mod sema;
+mod stamp;
 mod vm;
 
 #[cfg(test)]
@@ -178,6 +180,7 @@ fn main() {
         "verify" => cmd_verify(&args[2..]),
         "disasm" => cmd_disasm(&args[2..]),
         "bundle" => cmd_bundle(&args[2..]),
+        "inspect" => cmd_inspect(&args[2..]),
         "std-index" => cmd_std_index(&args[2..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -204,6 +207,7 @@ fn print_usage() {
            linc verify <target> [-o <out_binary>] [--rpath <path>]... [--stdin <path>] [--release] [--debug-checks] [--no-opt] [-- <args...>]\n\
            linc disasm <target> [--release] [--debug-checks] [--no-opt]\n\
            linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]\n\
+           linc inspect <binary_or_app> [--json]\n\
            linc std-index [module] [--json]\n\
          \n\
          <target> may be a `.linc` file, a `linc.toml` file, or a directory containing `linc.toml`."
@@ -679,12 +683,35 @@ fn cmd_build(args: &[String]) -> i32 {
     } else {
         prog
     };
+    let stamp_kind = if dylib_mode {
+        "dylib"
+    } else if spec.kind == project::ProjectKind::Gui {
+        "gui"
+    } else {
+        "cli"
+    };
+    let profile_str = if flags.iter().any(|a| a == "--release") {
+        "release"
+    } else {
+        "dev"
+    };
+    let build_stamp = stamp::BuildStamp::from_build(
+        &spec,
+        stamp_kind,
+        profile_str,
+        do_opt,
+        debug_checks,
+        &sign_identity,
+        sign_identifier.as_deref(),
+    );
+    let meta_bytes = build_stamp.to_section_bytes();
     let img = match arm64::compile_program_with_options(
         &build_prog,
         arm64::CompileOptions {
             debug_checks,
             rpaths: rpaths.clone(),
             dylib_install_name: dylib_install_name.clone(),
+            meta_len: meta_bytes.len(),
         },
     ) {
         Ok(i) => i,
@@ -699,9 +726,10 @@ fn cmd_build(args: &[String]) -> i32 {
     };
 
     let emit_res = if let Some(ref iname) = dylib_install_name {
-        macho::write_macho_dylib_arm64_signed(
+        macho::write_macho_dylib_arm64_stamped(
             &out_path,
             &img.bytes,
+            Some(&meta_bytes),
             &img.imports,
             &img.symbols,
             img.bss_size,
@@ -711,9 +739,10 @@ fn cmd_build(args: &[String]) -> i32 {
             sign_opts,
         )
     } else {
-        macho::write_macho_arm64_signed(
+        macho::write_macho_arm64_stamped(
             &out_path,
             &img.bytes,
+            Some(&meta_bytes),
             &img.imports,
             &img.symbols,
             img.bss_size,
@@ -843,12 +872,31 @@ fn cmd_bundle(args: &[String]) -> i32 {
     } else {
         prog
     };
+    let profile_str = if args.iter().any(|a| a == "--release") {
+        "release"
+    } else {
+        "dev"
+    };
+    let build_stamp = stamp::BuildStamp::from_build(
+        &spec,
+        "gui",
+        profile_str,
+        do_opt,
+        debug_checks,
+        &spec.sign.identity,
+        spec.sign
+            .identifier
+            .as_deref()
+            .or(Some(bundle_spec.bundle_id.as_str())),
+    );
+    let meta_bytes = build_stamp.to_section_bytes();
     let img = match arm64::compile_program_with_options(
         &build_prog,
         arm64::CompileOptions {
             debug_checks,
             rpaths: rpaths.clone(),
             dylib_install_name: None,
+            meta_len: meta_bytes.len(),
         },
     ) {
         Ok(i) => i,
@@ -863,14 +911,16 @@ fn cmd_bundle(args: &[String]) -> i32 {
     };
 
     let tmp_bin = env::temp_dir().join(format!("linc_bundle_bin_{}", process::id()));
-    let bin_bytes = match macho::write_macho_arm64_with_options(
+    let bin_bytes = match macho::write_macho_arm64_stamped(
         &tmp_bin,
         &img.bytes,
+        Some(&meta_bytes),
         &img.imports,
         &img.symbols,
         img.bss_size,
         spec.min_macos,
         &rpaths,
+        macho::SignOptions::default(),
     ) {
         Ok(n) => n,
         Err(e) => {
@@ -884,7 +934,12 @@ fn cmd_bundle(args: &[String]) -> i32 {
         }
     };
 
-    let pkg_res = bundle::package_app_bundle(&spec, &tmp_bin, &out_app_path);
+    let pkg_res = bundle::package_app_bundle_with_stamp(
+        &spec,
+        &tmp_bin,
+        &out_app_path,
+        Some(&build_stamp),
+    );
     let _ = fs::remove_file(&tmp_bin);
     match pkg_res {
         Ok(art) => {
@@ -984,6 +1039,7 @@ fn cmd_verify(args: &[String]) -> i32 {
             debug_checks,
             rpaths: rpaths.clone(),
             dylib_install_name: None,
+            meta_len: 0,
         },
     ) {
         Ok(i) => i,
@@ -1095,6 +1151,7 @@ fn cmd_disasm(args: &[String]) -> i32 {
             debug_checks,
             rpaths: spec.rpaths.clone(),
             dylib_install_name: None,
+            meta_len: 0,
         },
     ) {
         Ok(i) => i,
@@ -1241,6 +1298,49 @@ fn format_param_sig(params: &[crate::ir::Param], is_variadic: bool) -> String {
         parts.push("...".to_string());
     }
     parts.join(", ")
+}
+
+fn cmd_inspect(args: &[String]) -> i32 {
+    let mut json_mode = false;
+    let mut target_opt: Option<&str> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => json_mode = true,
+            "-h" | "--help" => {
+                eprintln!("usage: linc inspect <binary_or_app> [--json]");
+                return 0;
+            }
+            s if !s.starts_with('-') && target_opt.is_none() => target_opt = Some(s),
+            other => {
+                eprintln!("unknown flag or extra argument `{}`", other);
+                eprintln!("usage: linc inspect <binary_or_app> [--json]");
+                return 2;
+            }
+        }
+    }
+    let Some(target) = target_opt else {
+        eprintln!("usage: linc inspect <binary_or_app> [--json]");
+        return 2;
+    };
+    let res = inspect::inspect_path(Path::new(target));
+    if json_mode {
+        println!("{}", res.to_json());
+    } else {
+        println!("path: {}", res.input_path);
+        if let Some(ref r) = res.resolved_path {
+            if r != &res.input_path {
+                println!("resolved: {}", r);
+            }
+        }
+        println!("status: {} (stamped={})", res.status, res.stamped);
+        if let Some(ref b) = res.binary_path {
+            println!("binary: {} ({} bytes)", b, res.binary_bytes);
+        }
+        if let Some(ref st) = res.stamp_json {
+            println!("stamp: {}", st);
+        }
+    }
+    if res.exists { 0 } else { 1 }
 }
 
 fn cmd_std_index(args: &[String]) -> i32 {

@@ -23,6 +23,8 @@ pub struct MachoImport {
 pub struct MachoLayout {
     pub base_vmaddr: u64,
     pub text_offset: usize,
+    pub meta_offset: usize,
+    pub meta_len: usize,
     pub text_seg_size: usize,
     pub got_vmaddr: u64,
     pub got_seg_size: usize,
@@ -74,8 +76,21 @@ pub fn compute_macho_layout_with_rpaths(
 }
 
 /// Computes the exact Mach-O header/segment layout for either `MH_EXECUTE` or `MH_DYLIB`.
+#[allow(dead_code)]
 pub fn compute_macho_layout_for_kind(
     code_and_rodata_len: usize,
+    imports: &[MachoImport],
+    bss_size: usize,
+    rpaths: &[String],
+    kind: &MachoKind,
+) -> MachoLayout {
+    compute_macho_layout_with_meta(code_and_rodata_len, 0, imports, bss_size, rpaths, kind)
+}
+
+/// Computes the exact Mach-O header/segment layout including optional `__TEXT,__linc_meta`.
+pub fn compute_macho_layout_with_meta(
+    code_and_rodata_len: usize,
+    meta_len: usize,
     imports: &[MachoImport],
     bss_size: usize,
     rpaths: &[String],
@@ -112,6 +127,9 @@ pub fn compute_macho_layout_for_kind(
         cmds_size += 72; // LC_SEGMENT_64 __PAGEZERO
     }
     cmds_size += 72 + 80; // LC_SEGMENT_64 __TEXT + __text
+    if meta_len > 0 {
+        cmds_size += 80; // section_64 __linc_meta inside __TEXT
+    }
     if has_got {
         cmds_size += 72 + 80; // LC_SEGMENT_64 __DATA_CONST + __got
     }
@@ -148,7 +166,13 @@ pub fn compute_macho_layout_for_kind(
     // Reserve 64 bytes of header slack so `/usr/bin/codesign -s -` can append LC_CODE_SIGNATURE (16 B)
     // without ever overlapping the start of `__TEXT,__text`.
     let text_offset = align_up(32 + cmds_size + 64, 16).max(TEXT_OFFSET);
-    let text_seg_size = align_up(text_offset + code_and_rodata_len, PAGE_SIZE);
+    let (meta_offset, text_end) = if meta_len > 0 {
+        let moff = align_up(text_offset + code_and_rodata_len, 16);
+        (moff, moff + meta_len)
+    } else {
+        (0, text_offset + code_and_rodata_len)
+    };
+    let text_seg_size = align_up(text_end, PAGE_SIZE);
     let got_vmaddr = base_vmaddr + text_seg_size as u64;
     let got_seg_size = if has_got {
         align_up(imports.len() * 8, PAGE_SIZE)
@@ -165,6 +189,8 @@ pub fn compute_macho_layout_for_kind(
     MachoLayout {
         base_vmaddr,
         text_offset,
+        meta_offset,
+        meta_len,
         text_seg_size,
         got_vmaddr,
         got_seg_size,

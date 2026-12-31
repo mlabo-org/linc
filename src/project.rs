@@ -40,9 +40,22 @@ impl Default for SignSpec {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetaSpec {
+    pub capability: Option<String>,
+    pub description: Option<String>,
+    pub role: Option<String>,
+    pub replaces: Option<String>,
+    pub switch_cmd: Option<String>,
+    pub switch_modes: Vec<String>,
+    pub switch_usage: Option<String>,
+    pub switch_notes: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSpec {
     pub root_dir: PathBuf,
+    pub manifest_path: Option<PathBuf>,
     pub name: String,
     pub version: String,
     pub entry_path: PathBuf,
@@ -54,6 +67,7 @@ pub struct ProjectSpec {
     pub release_profile: BuildProfile,
     pub bundle: Option<BundleSpec>,
     pub sign: SignSpec,
+    pub meta: MetaSpec,
 }
 
 /// Resolves a CLI target path — either a standalone `.linc` file, an explicit `linc.toml`,
@@ -95,6 +109,7 @@ pub fn resolve_project_input(target: &Path) -> Result<ProjectSpec, String> {
 
     Ok(ProjectSpec {
         root_dir,
+        manifest_path: None,
         name,
         version: "0.1.0".to_string(),
         entry_path: target.to_path_buf(),
@@ -112,6 +127,7 @@ pub fn resolve_project_input(target: &Path) -> Result<ProjectSpec, String> {
         },
         bundle: None,
         sign: SignSpec::default(),
+        meta: MetaSpec::default(),
     })
 }
 
@@ -134,7 +150,9 @@ fn load_manifest_file(manifest_path: &Path) -> Result<ProjectSpec, String> {
             e
         )
     })?;
-    parse_manifest_str(&src, &root_dir)
+    let mut spec = parse_manifest_str(&src, &root_dir)?;
+    spec.manifest_path = Some(canon_manifest);
+    Ok(spec)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +210,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
     let mut b_high_resolution = true;
     let mut b_menu_bar_only = false;
     let mut sign_spec = SignSpec::default();
+    let mut meta_spec = MetaSpec::default();
 
     let mut i = 0usize;
     while i < lines.len() {
@@ -211,7 +230,8 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
             }
             let sec_name = stripped[1..stripped.len() - 1].trim().to_string();
             match sec_name.as_str() {
-                "package" | "paths" | "profile.dev" | "profile.release" | "bundle" | "sign" => {}
+                "package" | "paths" | "profile.dev" | "profile.release" | "bundle" | "sign"
+                | "meta" => {}
                 _ => {
                     return Err(format!(
                         "linc.toml:{}: unknown manifest section `[{}]`",
@@ -445,6 +465,102 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
                     ));
                 }
             },
+            "meta" => match key {
+                "capability" => {
+                    let s = expect_nonempty_str(val, "capability", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `capability` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.capability = Some(s);
+                }
+                "description" => {
+                    let s = expect_nonempty_str(val, "description", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `description` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.description = Some(s);
+                }
+                "role" => {
+                    let s = expect_nonempty_str(val, "role", line_no)?;
+                    match s.as_str() {
+                        "prod" | "ab" | "experiment" => meta_spec.role = Some(s),
+                        _ => {
+                            return Err(format!(
+                                "linc.toml:{}: invalid `role` `{}` (expected \"prod\", \"ab\", or \"experiment\")",
+                                line_no, s
+                            ));
+                        }
+                    }
+                }
+                "replaces" => {
+                    let s = expect_nonempty_str(val, "replaces", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `replaces` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.replaces = Some(s);
+                }
+                "switch_cmd" => {
+                    let s = expect_nonempty_str(val, "switch_cmd", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `switch_cmd` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.switch_cmd = Some(s);
+                }
+                "switch_modes" => {
+                    let arr = expect_str_array(val, "switch_modes", line_no)?;
+                    for m in &arr {
+                        if m.is_empty()
+                            || !m
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+                        {
+                            return Err(format!(
+                                "linc.toml:{}: invalid mode `{}` in `switch_modes`",
+                                line_no, m
+                            ));
+                        }
+                    }
+                    meta_spec.switch_modes = arr;
+                }
+                "switch_usage" => {
+                    let s = expect_nonempty_str(val, "switch_usage", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `switch_usage` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.switch_usage = Some(s);
+                }
+                "switch_notes" => {
+                    let s = expect_nonempty_str(val, "switch_notes", line_no)?;
+                    if s.contains('\0') {
+                        return Err(format!(
+                            "linc.toml:{}: key `switch_notes` must not contain NUL bytes",
+                            line_no
+                        ));
+                    }
+                    meta_spec.switch_notes = Some(s);
+                }
+                _ => {
+                    return Err(format!(
+                        "linc.toml:{}: unknown key `{}` in `[meta]`",
+                        line_no, key
+                    ));
+                }
+            },
             _ => unreachable!(),
         }
 
@@ -487,6 +603,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
 
     Ok(ProjectSpec {
         root_dir: root_dir.to_path_buf(),
+        manifest_path: None,
         name,
         version: pkg_version,
         entry_path,
@@ -498,6 +615,7 @@ pub fn parse_manifest_str(src: &str, root_dir: &Path) -> Result<ProjectSpec, Str
         release_profile,
         bundle,
         sign: sign_spec,
+        meta: meta_spec,
     })
 }
 

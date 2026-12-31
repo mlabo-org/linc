@@ -4,7 +4,7 @@ mod fixups;
 mod symtab;
 
 use layout::{
-    align_up, compute_macho_layout_for_kind, MachoImport, MachoKind, BASE_VMADDR, PAGE_SIZE,
+    align_up, compute_macho_layout_with_meta, MachoImport, MachoKind, BASE_VMADDR, PAGE_SIZE,
 };
 
 use std::fs::{self, OpenOptions};
@@ -103,6 +103,7 @@ pub fn write_macho_arm64_with_options(
 /// Emits a zero-dependency macOS ARM64 64-bit Mach-O executable (`MH_EXECUTE`) with custom
 /// `codesign` identity and optional signing identifier (`--identifier`).
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn write_macho_arm64_signed(
     out_path: &Path,
     code_and_rodata: &[u8],
@@ -113,9 +114,36 @@ pub fn write_macho_arm64_signed(
     rpaths: &[String],
     sign: SignOptions<'_>,
 ) -> Result<usize, String> {
+    write_macho_arm64_stamped(
+        out_path,
+        code_and_rodata,
+        None,
+        imports,
+        symbols,
+        bss_size,
+        min_macos,
+        rpaths,
+        sign,
+    )
+}
+
+/// Emits a signed ARM64 Mach-O executable (`MH_EXECUTE`) with optional `__TEXT,__linc_meta` stamp.
+#[allow(clippy::too_many_arguments)]
+pub fn write_macho_arm64_stamped(
+    out_path: &Path,
+    code_and_rodata: &[u8],
+    meta_bytes: Option<&[u8]>,
+    imports: &[MachoImport],
+    symbols: &[(String, usize)],
+    bss_size: usize,
+    min_macos: (u16, u16),
+    rpaths: &[String],
+    sign: SignOptions<'_>,
+) -> Result<usize, String> {
     write_macho_arm64_inner(
         out_path,
         code_and_rodata,
+        meta_bytes,
         imports,
         symbols,
         bss_size,
@@ -157,6 +185,7 @@ pub fn write_macho_dylib_arm64(
 /// Emits a zero-dependency macOS ARM64 64-bit Mach-O shared library (`MH_DYLIB`) with custom
 /// `codesign` identity and optional signing identifier.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn write_macho_dylib_arm64_signed(
     out_path: &Path,
     code_and_rodata: &[u8],
@@ -168,9 +197,38 @@ pub fn write_macho_dylib_arm64_signed(
     install_name: &str,
     sign: SignOptions<'_>,
 ) -> Result<usize, String> {
+    write_macho_dylib_arm64_stamped(
+        out_path,
+        code_and_rodata,
+        None,
+        imports,
+        symbols,
+        bss_size,
+        min_macos,
+        rpaths,
+        install_name,
+        sign,
+    )
+}
+
+/// Emits a signed ARM64 Mach-O shared library (`MH_DYLIB`) with optional `__TEXT,__linc_meta` stamp.
+#[allow(clippy::too_many_arguments)]
+pub fn write_macho_dylib_arm64_stamped(
+    out_path: &Path,
+    code_and_rodata: &[u8],
+    meta_bytes: Option<&[u8]>,
+    imports: &[MachoImport],
+    symbols: &[(String, usize)],
+    bss_size: usize,
+    min_macos: (u16, u16),
+    rpaths: &[String],
+    install_name: &str,
+    sign: SignOptions<'_>,
+) -> Result<usize, String> {
     write_macho_arm64_inner(
         out_path,
         code_and_rodata,
+        meta_bytes,
         imports,
         symbols,
         bss_size,
@@ -187,6 +245,7 @@ pub fn write_macho_dylib_arm64_signed(
 fn write_macho_arm64_inner(
     out_path: &Path,
     code_and_rodata: &[u8],
+    meta_bytes: Option<&[u8]>,
     imports: &[MachoImport],
     symbols: &[(String, usize)],
     bss_size: usize,
@@ -195,8 +254,16 @@ fn write_macho_arm64_inner(
     kind: &MachoKind,
     sign: SignOptions<'_>,
 ) -> Result<usize, String> {
-    let layout =
-        compute_macho_layout_for_kind(code_and_rodata.len(), imports, bss_size, rpaths, kind);
+    let meta_slice = meta_bytes.filter(|b| !b.is_empty());
+    let meta_len = meta_slice.map(|b| b.len()).unwrap_or(0);
+    let layout = compute_macho_layout_with_meta(
+        code_and_rodata.len(),
+        meta_len,
+        imports,
+        bss_size,
+        rpaths,
+        kind,
+    );
     let is_dylib = layout.is_dylib;
     let has_got = !imports.is_empty();
     let has_bss = layout.data_vmsize > 0;
@@ -258,7 +325,7 @@ fn write_macho_arm64_inner(
         ncmds += 1;
     }
 
-    // 2. LC_SEGMENT_64 __TEXT + section __text
+    // 2. LC_SEGMENT_64 __TEXT + section __text (+ optional __linc_meta)
     push_segment_64_with_text(
         &mut load_cmds,
         layout.base_vmaddr,
@@ -270,6 +337,15 @@ fn write_macho_arm64_inner(
         layout.base_vmaddr + layout.text_offset as u64,
         code_and_rodata.len() as u64,
         layout.text_offset as u32,
+        if layout.meta_len > 0 {
+            Some((
+                layout.base_vmaddr + layout.meta_offset as u64,
+                layout.meta_len as u64,
+                layout.meta_offset as u32,
+            ))
+        } else {
+            None
+        },
     );
     ncmds += 1;
 
@@ -410,6 +486,10 @@ fn write_macho_arm64_inner(
     file_buf.extend_from_slice(&load_cmds);
     file_buf.resize(layout.text_offset, 0);
     file_buf.extend_from_slice(code_and_rodata);
+    if let Some(mb) = meta_slice {
+        file_buf.resize(layout.meta_offset, 0);
+        file_buf.extend_from_slice(mb);
+    }
     file_buf.resize(layout.text_seg_size, 0);
     if has_got {
         file_buf.extend_from_slice(&got_bytes);
@@ -503,9 +583,13 @@ fn push_segment_64_with_text(
     sect_addr: u64,
     sect_size: u64,
     sect_off: u32,
+    meta_sect: Option<(u64, u64, u32)>,
 ) {
-    push_segment_64(buf, "__TEXT", vmaddr, vmsize, fileoff, filesize, maxprot, initprot, 1, 0);
-    // section_64 (80 bytes)
+    let nsects = if meta_sect.is_some() { 2 } else { 1 };
+    push_segment_64(
+        buf, "__TEXT", vmaddr, vmsize, fileoff, filesize, maxprot, initprot, nsects, 0,
+    );
+    // section_64 __text (80 bytes)
     push_fixed_str16(buf, "__text");
     push_fixed_str16(buf, "__TEXT");
     push_u64(buf, sect_addr);
@@ -518,6 +602,21 @@ fn push_segment_64_with_text(
     push_u32(buf, 0);           // reserved1
     push_u32(buf, 0);           // reserved2
     push_u32(buf, 0);           // reserved3
+    if let Some((m_addr, m_size, m_off)) = meta_sect {
+        // section_64 __linc_meta (80 bytes): read-only S_REGULAR metadata payload
+        push_fixed_str16(buf, "__linc_meta");
+        push_fixed_str16(buf, "__TEXT");
+        push_u64(buf, m_addr);
+        push_u64(buf, m_size);
+        push_u32(buf, m_off);
+        push_u32(buf, 4); // align = 2^4 = 16 bytes
+        push_u32(buf, 0); // reloff
+        push_u32(buf, 0); // nreloc
+        push_u32(buf, 0); // S_REGULAR
+        push_u32(buf, 0); // reserved1
+        push_u32(buf, 0); // reserved2
+        push_u32(buf, 0); // reserved3
+    }
 }
 
 fn push_segment_64_with_got(

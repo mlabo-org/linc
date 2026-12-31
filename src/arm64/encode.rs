@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::macho::layout::{compute_macho_layout_for_kind, MachoImport, MachoKind};
+use crate::macho::layout::{compute_macho_layout_with_meta, MachoImport, MachoKind};
 
 use super::CompiledImage;
 
@@ -1672,6 +1672,7 @@ impl Emitter {
         bss_size: usize,
         rpaths: &[String],
         kind: &MachoKind,
+        meta_len: usize,
     ) -> Result<CompiledImage, String> {
         if !self.f64_lits.is_empty() && (self.words.len() & 1) != 0 {
             self.nop();
@@ -1695,7 +1696,8 @@ impl Emitter {
 
         let unpadded_len = code_len + f64_pool_bytes + f32_pool_bytes + rodata.len();
         let padded_len = (unpadded_len + 3) & !3;
-        let layout = compute_macho_layout_for_kind(padded_len, &imports, bss_size, rpaths, kind);
+        let layout =
+            compute_macho_layout_with_meta(padded_len, meta_len, &imports, bss_size, rpaths, kind);
 
         for fix in &self.fixups {
             let pc_byte = fix.inst_idx * 4;

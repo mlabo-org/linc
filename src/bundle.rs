@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::project::{BundleSpec, ProjectSpec};
+use crate::stamp::BuildStamp;
 
 /// Final paths of a signed macOS `.app` bundle created by `package_app_bundle`.
 #[derive(Debug, Clone)]
@@ -18,10 +19,20 @@ pub struct SignedAppBundleArtifact {
 /// applies Apple TN2206 inside-out ad-hoc signing (embedded frameworks/dylibs first, inner
 /// binary second, outer `.app` bundle third, never `--deep`), and atomically replaces
 /// `out_app_path`.
+#[allow(dead_code)]
 pub fn package_app_bundle(
     spec: &ProjectSpec,
     signed_bin_path: &Path,
     out_app_path: &Path,
+) -> Result<SignedAppBundleArtifact, String> {
+    package_app_bundle_with_stamp(spec, signed_bin_path, out_app_path, None)
+}
+
+pub fn package_app_bundle_with_stamp(
+    spec: &ProjectSpec,
+    signed_bin_path: &Path,
+    out_app_path: &Path,
+    stamp: Option<&BuildStamp>,
 ) -> Result<SignedAppBundleArtifact, String> {
     let bundle = spec.bundle.as_ref().ok_or_else(|| {
         "missing `[bundle]` section in `linc.toml` (required for `linc bundle`)".to_string()
@@ -115,6 +126,7 @@ pub fn package_app_bundle(
         icon_filename.as_deref(),
         signed_bin_path,
         &stage_path,
+        stamp,
     );
     if let Err(err) = result {
         let _ = fs::remove_dir_all(&stage_path);
@@ -176,6 +188,7 @@ fn stage_and_sign(
     icon_filename: Option<&str>,
     signed_bin_path: &Path,
     stage_path: &Path,
+    stamp: Option<&BuildStamp>,
 ) -> Result<(), String> {
     let contents_dir = stage_path.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
@@ -236,8 +249,8 @@ fn stage_and_sign(
         }
     }
 
-    // Write deterministic UTF-8 XML Info.plist.
-    let plist_xml = render_info_plist(spec, bundle, exec_name, icon_filename);
+    // Write deterministic UTF-8 XML Info.plist (including optional LincMetadata dict).
+    let plist_xml = render_info_plist(spec, bundle, exec_name, icon_filename, stamp);
     let stage_plist = contents_dir.join("Info.plist");
     fs::write(&stage_plist, plist_xml.as_bytes())
         .map_err(|e| format!("failed to write `{}`: {}", stage_plist.display(), e))?;
@@ -375,6 +388,7 @@ fn render_info_plist(
     bundle: &BundleSpec,
     exec_name: &str,
     icon_filename: Option<&str>,
+    stamp: Option<&BuildStamp>,
 ) -> String {
     let min_ver = format!("{}.{}", spec.min_macos.0, spec.min_macos.1);
     let mut xml = String::new();
@@ -399,15 +413,54 @@ fn render_info_plist(
     }
     push_plist_bool(&mut xml, "NSHighResolutionCapable", bundle.high_resolution);
     push_plist_str(&mut xml, "NSPrincipalClass", "NSApplication");
+    if let Some(st) = stamp {
+        xml.push_str("\t<key>LincMetadata</key>\n\t<dict>\n");
+        push_plist_str_indent(&mut xml, "\t\t", "Compiler", &st.compiler);
+        push_plist_str_indent(&mut xml, "\t\t", "CompilerVersion", &st.compiler_version);
+        push_plist_str_indent(&mut xml, "\t\t", "CompilerGitRev", &st.compiler_git_rev);
+        push_plist_str_indent(&mut xml, "\t\t", "PackageName", &st.package_name);
+        push_plist_str_indent(&mut xml, "\t\t", "PackageVersion", &st.package_version);
+        push_plist_str_indent(&mut xml, "\t\t", "Capability", &st.capability);
+        if let Some(ref d) = st.description {
+            push_plist_str_indent(&mut xml, "\t\t", "Description", d);
+        }
+        if let Some(ref r) = st.role {
+            push_plist_str_indent(&mut xml, "\t\t", "Role", r);
+        }
+        if let Some(ref rep) = st.replaces {
+            push_plist_str_indent(&mut xml, "\t\t", "Replaces", rep);
+        }
+        if let Some(ref sc) = st.switch_cmd {
+            push_plist_str_indent(&mut xml, "\t\t", "SwitchCmd", sc);
+        }
+        if let Some(ref su) = st.switch_usage {
+            push_plist_str_indent(&mut xml, "\t\t", "SwitchUsage", su);
+        }
+        push_plist_str_indent(&mut xml, "\t\t", "Entry", &st.entry);
+        push_plist_str_indent(&mut xml, "\t\t", "SourceRoot", &st.source_root);
+        if let Some(ref rev) = st.source_git_rev {
+            push_plist_str_indent(&mut xml, "\t\t", "SourceGitRev", rev);
+        }
+        push_plist_str_indent(&mut xml, "\t\t", "Profile", &st.profile);
+        push_plist_str_indent(&mut xml, "\t\t", "BuiltAtUtc", &st.built_at_utc);
+        xml.push_str("\t</dict>\n");
+    }
     xml.push_str("</dict>\n");
     xml.push_str("</plist>\n");
     xml
 }
 
 fn push_plist_str(xml: &mut String, key: &str, val: &str) {
-    xml.push_str("\t<key>");
+    push_plist_str_indent(xml, "\t", key, val);
+}
+
+fn push_plist_str_indent(xml: &mut String, indent: &str, key: &str, val: &str) {
+    xml.push_str(indent);
+    xml.push_str("<key>");
     xml.push_str(key);
-    xml.push_str("</key>\n\t<string>");
+    xml.push_str("</key>\n");
+    xml.push_str(indent);
+    xml.push_str("<string>");
     xml.push_str(&xml_escape(val));
     xml.push_str("</string>\n");
 }

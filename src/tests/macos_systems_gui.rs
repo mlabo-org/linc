@@ -1360,6 +1360,7 @@ end
             debug_checks: false,
             rpaths: bundle_rpaths.clone(),
             dylib_install_name: None,
+            meta_len: 0,
         },
     )
     .expect("compile linc_webview_demo");
@@ -1557,6 +1558,7 @@ end
             debug_checks: false,
             rpaths: Vec::new(),
             dylib_install_name: Some(install_name.to_string()),
+            meta_len: 0,
         },
     )
     .expect("compile liblincmath.dylib");
@@ -1836,6 +1838,7 @@ end
             debug_checks: false,
             rpaths: bundle_rpaths.clone(),
             dylib_install_name: None,
+            meta_len: 0,
         },
     )
     .expect("compile math_app");

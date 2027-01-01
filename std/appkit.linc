@@ -598,6 +598,32 @@ pub fn @app_control_string_utf8(%ctrl:i64) -> i64 eff[io]
     ret.i64 %z
 end
 
+pub fn @app_control_set_target_action(%ctrl:i64, %target:i64, %action_sel_cstr:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %hc:bool = ne.i64 %ctrl %z
+    cbr %hc @set_target @done
+  block @set_target
+    %st_p:i64 = str.ptr @sel_set_target
+    %sel_st:i64 = call @objc::sel_registerName(%st_p)
+    call.void @objc::objc_msg_void1(%ctrl, %sel_st, %target)
+    %ha:bool = ne.i64 %action_sel_cstr %z
+    cbr %ha @set_action @clear_action
+  block @set_action
+    %act_sel:i64 = call @objc::sel_registerName(%action_sel_cstr)
+    %sa_p:i64 = str.ptr @sel_set_action
+    %sel_sa:i64 = call @objc::sel_registerName(%sa_p)
+    call.void @objc::objc_msg_void1(%ctrl, %sel_sa, %act_sel)
+    br @done
+  block @clear_action
+    %sa_p2:i64 = str.ptr @sel_set_action
+    %sel_sa2:i64 = call @objc::sel_registerName(%sa_p2)
+    call.void @objc::objc_msg_void1(%ctrl, %sel_sa2, %z)
+    br @done
+  block @done
+    ret.void
+end
+
 pub fn @app_button_create(%x:f64, %y:f64, %w:f64, %h:f64, %title_cstr:i64, %target:i64, %action_sel_cstr:i64) -> i64 eff[io]
   block @entry
     %rect:i64 = stack.alloc.struct @cg::CGRect
@@ -617,28 +643,12 @@ pub fn @app_button_create(%x:f64, %y:f64, %w:f64, %h:f64, %title_cstr:i64, %targ
     %bezel:i64 = const.i64 1
     call.void @objc::objc_msg_void1(%btn, %sel_sb, %bezel)
     %ht:bool = ne.i64 %title_cstr %z
-    cbr %ht @set_title @chk_target
+    cbr %ht @set_title @set_ta
   block @set_title
     call.void @app_control_set_title(%btn, %title_cstr)
-    br @chk_target
-  block @chk_target
-    %htg:bool = ne.i64 %target %z
-    cbr %htg @set_target @chk_action
-  block @set_target
-    %st_p:i64 = str.ptr @sel_set_target
-    %sel_st:i64 = call @objc::sel_registerName(%st_p)
-    call.void @objc::objc_msg_void1(%btn, %sel_st, %target)
-    br @chk_action
-  block @chk_action
-    %ha:bool = ne.i64 %action_sel_cstr %z
-    cbr %ha @set_action @done
-  block @set_action
-    %act_sel:i64 = call @objc::sel_registerName(%action_sel_cstr)
-    %sa_p:i64 = str.ptr @sel_set_action
-    %sel_sa:i64 = call @objc::sel_registerName(%sa_p)
-    call.void @objc::objc_msg_void1(%btn, %sel_sa, %act_sel)
-    br @done
-  block @done
+    br @set_ta
+  block @set_ta
+    call.void @app_control_set_target_action(%btn, %target, %action_sel_cstr)
     ret.i64 %btn
   block @ret_nil
     ret.i64 %z

@@ -3000,3 +3000,490 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_webkit_navigation_history_delegate_and_appkit_target_action() {
+    let mut dir = env::temp_dir();
+    dir.push(format!("linc_test_wk_nav_ta_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let site_dir = dir.join("site");
+    fs::create_dir_all(&site_dir).expect("mkdir site");
+
+    fs::write(
+        site_dir.join("page1.html"),
+        "<!doctype html><html><head><title>Page One</title></head><body><h1>One</h1></body></html>",
+    )
+    .expect("write page1.html");
+    fs::write(
+        site_dir.join("page2.html"),
+        "<!doctype html><html><head><title>Page Two</title></head><body><h1>Two</h1></body></html>",
+    )
+    .expect("write page2.html");
+
+    let src = format!(
+        r#"module wk_nav_ta_test
+
+import "std/appkit.linc" as app
+import "std/cg.linc" as cg
+import "std/objc.linc" as objc
+import "std/webkit.linc" as wk
+
+static @g_nav_counts:bytes[40]
+static @g_submit_cnt:bytes[8]
+
+const @site_dir:str = "{}"
+const @sch_nav:str = "lincnav"
+const @url1:str = "lincnav://app/page1.html"
+const @url2:str = "lincnav://app/page2.html"
+const @del_cls:str = "LincNavTestDelegate"
+const @tgt_cls:str = "LincNavTestSubmitTarget"
+const @cls_nsobject:str = "NSObject"
+const @sel_on_submit:str = "onSubmit:"
+const @enc_submit:str = "v@:@"
+const @sel_target:str = "target"
+const @sel_action:str = "action"
+const @sel_send_action:str = "sendAction:to:"
+const @win_title:str = "NavOffscreen"
+const @tf_init:str = "initial"
+const @cls_nsrunloop:str = "NSRunLoop"
+const @cls_nsdate:str = "NSDate"
+const @sel_curr_rl:str = "currentRunLoop"
+const @sel_date_since_now:str = "dateWithTimeIntervalSinceNow:"
+const @sel_run_until:str = "runUntilDate:"
+const @sep:str = "|"
+const @nil_str:str = "<nil>"
+
+fn @b2i(%b:bool) -> i64 eff[pure]
+  block @entry
+    %c1:i64 = const.i64 1
+    %c0:i64 = const.i64 0
+    %r:i64 = select.i64 %b %c1 %c0
+    ret.i64 %r
+end
+
+fn @write_cstr(%p:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %p %z
+    cbr %ok @emit @emit_nil
+  block @emit
+    %n:i64 = mem.cstr_len %p
+    io.write_buf %p %n
+    ret.void
+  block @emit_nil
+    io.write_str @nil_str
+    ret.void
+end
+
+fn @bump_nav(%off:i64) -> void eff[io]
+  block @entry
+    %c1:i64 = const.i64 1
+    %base:i64 = static.ptr @g_nav_counts
+    %cur:i64 = mem.load.i64 %base %off
+    %nxt:i64 = add.i64 %cur %c1
+    mem.store.i64 %base %off %nxt
+    ret.void
+end
+
+fn @on_did_start(%self:i64, %cmd:i64, %wv:i64, %nav:i64) -> void eff[io]
+  block @entry
+    %off:i64 = const.i64 0
+    call.void @bump_nav(%off)
+    ret.void
+end
+
+fn @on_did_commit(%self:i64, %cmd:i64, %wv:i64, %nav:i64) -> void eff[io]
+  block @entry
+    %off:i64 = const.i64 8
+    call.void @bump_nav(%off)
+    ret.void
+end
+
+fn @on_did_finish(%self:i64, %cmd:i64, %wv:i64, %nav:i64) -> void eff[io]
+  block @entry
+    %off:i64 = const.i64 16
+    call.void @bump_nav(%off)
+    ret.void
+end
+
+fn @on_did_fail_prov(%self:i64, %cmd:i64, %wv:i64, %nav:i64, %err:i64) -> void eff[io]
+  block @entry
+    %off:i64 = const.i64 24
+    call.void @bump_nav(%off)
+    ret.void
+end
+
+fn @on_did_fail(%self:i64, %cmd:i64, %wv:i64, %nav:i64, %err:i64) -> void eff[io]
+  block @entry
+    %off:i64 = const.i64 32
+    call.void @bump_nav(%off)
+    ret.void
+end
+
+fn @on_submit(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %p:i64 = static.ptr @g_submit_cnt
+    %cur:i64 = mem.load.i64 %p %z
+    %nxt:i64 = add.i64 %cur %c1
+    mem.store.i64 %p %z %nxt
+    ret.void
+end
+
+fn @pump_until_finish(%rl:i64, %cls_dt:i64, %sel_ds:i64, %target_fin:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c16:i64 = const.i64 16
+    %c400:i64 = const.i64 400
+    %dt:f64 = const.f64 0.01
+    %sru_p:i64 = str.ptr @sel_run_until
+    %base:i64 = static.ptr @g_nav_counts
+    br @spin(%z)
+  block @spin(%it:i64)
+    %fin:i64 = mem.load.i64 %base %c16
+    %reached:bool = ge.i64 %fin %target_fin
+    cbr %reached @done @chk_to(%it)
+  block @chk_to(%it1:i64)
+    %to:bool = ge.i64 %it1 %c400
+    cbr %to @done @step(%it1)
+  block @step(%it2:i64)
+    %sp:i64 = call @objc::objc_autoreleasePoolPush()
+    %until:i64 = call @objc::objc_msg_f64_1(%cls_dt, %sel_ds, %dt)
+    call.void @objc::objc_call_void1(%rl, %sru_p, %until)
+    call.void @objc::objc_autoreleasePoolPop(%sp)
+    %nit:i64 = add.i64 %it2 %c1
+    br @spin(%nit)
+  block @done
+    ret.void
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %frame:i64 = stack.alloc.struct @cg::CGRect
+    %z:i64 = const.i64 0
+    %c1:i64 = const.i64 1
+    %c2:i64 = const.i64 2
+    %c3:i64 = const.i64 3
+    %c4:i64 = const.i64 4
+    %c5:i64 = const.i64 5
+    %c6:i64 = const.i64 6
+    %c8:i64 = const.i64 8
+    %c15:i64 = const.i64 15
+    %c16:i64 = const.i64 16
+    %f0:f64 = const.f64 0.0
+    %fw:f64 = const.f64 640.0
+    %fh:f64 = const.f64 480.0
+    %tw:f64 = const.f64 200.0
+    %th:f64 = const.f64 24.0
+
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %app_obj:i64 = call @app::app_shared()
+
+    # 1. Null-guard smoke checks
+    call.void @app::app_control_set_target_action(%z, %z, %z)
+    %ng_cb:bool = call @wk::wk_can_go_back(%z)
+    %ng_cf:bool = call @wk::wk_can_go_forward(%z)
+    %ng_il:bool = call @wk::wk_is_loading(%z)
+    %ng_gb:i64 = call @wk::wk_go_back(%z)
+    %ng_gf:i64 = call @wk::wk_go_forward(%z)
+    %ng_rl:i64 = call @wk::wk_reload(%z)
+    call.void @wk::wk_stop_loading(%z)
+    %ng_url:i64 = call @wk::wk_url_utf8(%z)
+    %ng_ttl:i64 = call @wk::wk_title_utf8(%z)
+    %ng_bfl:i64 = call @wk::wk_back_forward_list(%z)
+    %ng_bl:i64 = call @wk::wk_bf_back_list(%z)
+    %ng_fl:i64 = call @wk::wk_bf_forward_list(%z)
+    %ng_ci:i64 = call @wk::wk_bf_current_item(%z)
+    %ng_iu:i64 = call @wk::wk_bf_item_url_utf8(%z)
+    %ng_it:i64 = call @wk::wk_bf_item_title_utf8(%z)
+    %ng_gi:i64 = call @wk::wk_go_to_bf_item(%z, %z)
+    call.void @wk::wk_webview_set_navigation_delegate(%z, %z)
+
+    # 2. AppKit app_control_set_target_action on NSTextField
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %tc_p:i64 = str.ptr @tgt_cls
+    %tcls:i64 = call @objc::objc_allocateClassPair(%sup, %tc_p, %z)
+    %act_cstr:i64 = str.ptr @sel_on_submit
+    %act_sel:i64 = call @objc::sel_registerName(%act_cstr)
+    %imp_sub:i64 = fn.ptr @on_submit
+    %enc_sub:i64 = str.ptr @enc_submit
+    %added_sub:bool = call @objc::class_addMethod(%tcls, %act_sel, %imp_sub, %enc_sub)
+    call.void @objc::objc_registerClassPair(%tcls)
+    %tgt_obj:i64 = call @objc::objc_alloc_init(%tc_p)
+
+    %tfi_p:i64 = str.ptr @tf_init
+    %tf:i64 = call @app::app_textfield_create(%f0, %f0, %tw, %th, %tfi_p)
+    call.void @app::app_control_set_target_action(%tf, %tgt_obj, %act_cstr)
+    %st_p:i64 = str.ptr @sel_target
+    %got_tgt:i64 = call @objc::objc_call0(%tf, %st_p)
+    %sa_p:i64 = str.ptr @sel_action
+    %got_act:i64 = call @objc::objc_call0(%tf, %sa_p)
+    %tgt_eq:bool = eq.i64 %got_tgt %tgt_obj
+    %act_eq:bool = eq.i64 %got_act %act_sel
+
+    %ssa_p:i64 = str.ptr @sel_send_action
+    %sel_ssa:i64 = call @objc::sel_registerName(%ssa_p)
+    %sent:bool = call @objc::objc_msg_bool2(%tf, %sel_ssa, %got_act, %got_tgt)
+    %sc_p:i64 = static.ptr @g_submit_cnt
+    %sub_cnt:i64 = mem.load.i64 %sc_p %z
+
+    # Clear target/action via 0, 0
+    call.void @app::app_control_set_target_action(%tf, %z, %z)
+    %clr_tgt:i64 = call @objc::objc_call0(%tf, %st_p)
+    %clr_act:i64 = call @objc::objc_call0(%tf, %sa_p)
+    %clr_ok1:bool = eq.i64 %clr_tgt %z
+    %clr_ok2:bool = eq.i64 %clr_act %z
+    %clr_ok:bool = and.bool %clr_ok1 %clr_ok2
+
+    # 3. WebKit navigation, backForwardList, and WKNavigationDelegate
+    %cfg:i64 = call @wk::wk_config_create()
+    %sch_p:i64 = str.ptr @sch_nav
+    %dir_p:i64 = str.ptr @site_dir
+    %sch_ok:bool = call @wk::wk_config_set_dir_scheme_handler(%cfg, %sch_p, %dir_p)
+
+    %dc_p:i64 = str.ptr @del_cls
+    %imp_st:i64 = fn.ptr @on_did_start
+    %imp_cm:i64 = fn.ptr @on_did_commit
+    %imp_fn:i64 = fn.ptr @on_did_finish
+    %imp_fp:i64 = fn.ptr @on_did_fail_prov
+    %imp_fl:i64 = fn.ptr @on_did_fail
+    %dcls:i64 = call @wk::wk_register_navigation_delegate_class(%dc_p, %imp_st, %imp_cm, %imp_fn, %imp_fp, %imp_fl)
+    %dobj:i64 = call @objc::objc_alloc_init(%dc_p)
+
+    %wt_p:i64 = str.ptr @win_title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %fw, %fh, %c15, %wt_p)
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %fw, %fh)
+    %wv:i64 = call @wk::wk_webview_create(%cfg, %frame)
+    call.void @wk::wk_webview_set_navigation_delegate(%wv, %dobj)
+    call.void @app::app_window_set_content_view(%win, %wv)
+
+    %crl_p:i64 = str.ptr @cls_nsrunloop
+    %cls_rl:i64 = call @objc::objc_getClass(%crl_p)
+    %scrl_p:i64 = str.ptr @sel_curr_rl
+    %rl:i64 = call @objc::objc_call0(%cls_rl, %scrl_p)
+    %cdt_p:i64 = str.ptr @cls_nsdate
+    %cls_dt:i64 = call @objc::objc_getClass(%cdt_p)
+    %sds_p:i64 = str.ptr @sel_date_since_now
+    %sel_ds:i64 = call @objc::sel_registerName(%sds_p)
+
+    # Step A: load page1
+    %u1_p:i64 = str.ptr @url1
+    %nav1:i64 = call @wk::wk_load_url(%wv, %u1_p)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c1)
+    %cb1:bool = call @wk::wk_can_go_back(%wv)
+    %cf1:bool = call @wk::wk_can_go_forward(%wv)
+    %cur_u1:i64 = call @wk::wk_url_utf8(%wv)
+    %cur_t1:i64 = call @wk::wk_title_utf8(%wv)
+
+    # Step B: load page2
+    %u2_p:i64 = str.ptr @url2
+    %nav2:i64 = call @wk::wk_load_url(%wv, %u2_p)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c2)
+    %cb2:bool = call @wk::wk_can_go_back(%wv)
+    %cf2:bool = call @wk::wk_can_go_forward(%wv)
+    %cur_u2:i64 = call @wk::wk_url_utf8(%wv)
+    %cur_t2:i64 = call @wk::wk_title_utf8(%wv)
+
+    %bfl:i64 = call @wk::wk_back_forward_list(%wv)
+    %bl2:i64 = call @wk::wk_bf_back_list(%bfl)
+    %fl2:i64 = call @wk::wk_bf_forward_list(%bfl)
+    %bl2_n:i64 = call @objc::objc_arr_count(%bl2)
+    %fl2_n:i64 = call @objc::objc_arr_count(%fl2)
+    %b_item0:i64 = call @objc::objc_arr_get(%bl2, %z)
+    %b_item0_u:i64 = call @wk::wk_bf_item_url_utf8(%b_item0)
+    %b_item0_t:i64 = call @wk::wk_bf_item_title_utf8(%b_item0)
+    %cur_it2:i64 = call @wk::wk_bf_current_item(%bfl)
+    %cur_it2_u:i64 = call @wk::wk_bf_item_url_utf8(%cur_it2)
+
+    # Step C: goBack -> page1
+    %nav3:i64 = call @wk::wk_go_back(%wv)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c3)
+    %cb3:bool = call @wk::wk_can_go_back(%wv)
+    %cf3:bool = call @wk::wk_can_go_forward(%wv)
+    %cur_u3:i64 = call @wk::wk_url_utf8(%wv)
+    %fl3:i64 = call @wk::wk_bf_forward_list(%bfl)
+    %fl3_n:i64 = call @objc::objc_arr_count(%fl3)
+
+    # Step D: goForward -> page2
+    %nav4:i64 = call @wk::wk_go_forward(%wv)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c4)
+    %cb4:bool = call @wk::wk_can_go_back(%wv)
+    %cf4:bool = call @wk::wk_can_go_forward(%wv)
+    %cur_u4:i64 = call @wk::wk_url_utf8(%wv)
+
+    # Step E: goToBackForwardListItem -> backList[0] (page1)
+    %bl4:i64 = call @wk::wk_bf_back_list(%bfl)
+    %target_it:i64 = call @objc::objc_arr_get(%bl4, %z)
+    %nav5:i64 = call @wk::wk_go_to_bf_item(%wv, %target_it)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c5)
+    %cur_u5:i64 = call @wk::wk_url_utf8(%wv)
+
+    # Step F: reload -> page1
+    %nav6:i64 = call @wk::wk_reload(%wv)
+    call.void @pump_until_finish(%rl, %cls_dt, %sel_ds, %c6)
+    %cur_u6:i64 = call @wk::wk_url_utf8(%wv)
+    %is_load_end:bool = call @wk::wk_is_loading(%wv)
+
+    %nc_p:i64 = static.ptr @g_nav_counts
+    %n_start:i64 = mem.load.i64 %nc_p %z
+    %n_commit:i64 = mem.load.i64 %nc_p %c8
+    %n_finish:i64 = mem.load.i64 %nc_p %c16
+
+    # Line 1: null guards + target/action results
+    %i_ng_cb:i64 = call @b2i(%ng_cb)
+    %i_ng_cf:i64 = call @b2i(%ng_cf)
+    %i_ng_il:i64 = call @b2i(%ng_il)
+    %i_teq:i64 = call @b2i(%tgt_eq)
+    %i_aeq:i64 = call @b2i(%act_eq)
+    %i_sent:i64 = call @b2i(%sent)
+    %i_clr:i64 = call @b2i(%clr_ok)
+    %i_sch:i64 = call @b2i(%sch_ok)
+
+    io.write_i64 %i_ng_cb
+    io.write_str @sep
+    io.write_i64 %i_ng_cf
+    io.write_str @sep
+    io.write_i64 %i_ng_il
+    io.write_str @sep
+    io.write_i64 %ng_gb
+    io.write_str @sep
+    io.write_i64 %ng_gf
+    io.write_str @sep
+    io.write_i64 %ng_rl
+    io.write_str @sep
+    io.write_i64 %ng_url
+    io.write_str @sep
+    io.write_i64 %ng_ttl
+    io.write_str @sep
+    io.write_i64 %ng_bfl
+    io.write_str @sep
+    io.write_i64 %ng_bl
+    io.write_str @sep
+    io.write_i64 %ng_fl
+    io.write_str @sep
+    io.write_i64 %ng_ci
+    io.write_str @sep
+    io.write_i64 %ng_iu
+    io.write_str @sep
+    io.write_i64 %ng_it
+    io.write_str @sep
+    io.write_i64 %ng_gi
+    io.write_str @sep
+    io.write_i64 %i_teq
+    io.write_str @sep
+    io.write_i64 %i_aeq
+    io.write_str @sep
+    io.write_i64 %i_sent
+    io.write_str @sep
+    io.write_i64 %sub_cnt
+    io.write_str @sep
+    io.write_i64 %i_clr
+    io.write_str @sep
+    io.write_i64 %i_sch
+    io.write_nl
+
+    # Line 2: Step A & B navigation state & backForwardList
+    %i_cb1:i64 = call @b2i(%cb1)
+    %i_cf1:i64 = call @b2i(%cf1)
+    %i_cb2:i64 = call @b2i(%cb2)
+    %i_cf2:i64 = call @b2i(%cf2)
+    io.write_i64 %i_cb1
+    io.write_str @sep
+    io.write_i64 %i_cf1
+    io.write_str @sep
+    call.void @write_cstr(%cur_u1)
+    io.write_str @sep
+    call.void @write_cstr(%cur_t1)
+    io.write_str @sep
+    io.write_i64 %i_cb2
+    io.write_str @sep
+    io.write_i64 %i_cf2
+    io.write_str @sep
+    call.void @write_cstr(%cur_u2)
+    io.write_str @sep
+    call.void @write_cstr(%cur_t2)
+    io.write_str @sep
+    io.write_i64 %bl2_n
+    io.write_str @sep
+    io.write_i64 %fl2_n
+    io.write_str @sep
+    call.void @write_cstr(%b_item0_u)
+    io.write_str @sep
+    call.void @write_cstr(%b_item0_t)
+    io.write_str @sep
+    call.void @write_cstr(%cur_it2_u)
+    io.write_nl
+
+    # Line 3: Step C, D, E, F & delegate counters
+    %i_cb3:i64 = call @b2i(%cb3)
+    %i_cf3:i64 = call @b2i(%cf3)
+    %i_cb4:i64 = call @b2i(%cb4)
+    %i_cf4:i64 = call @b2i(%cf4)
+    %i_le:i64 = call @b2i(%is_load_end)
+    %s_ok:bool = ge.i64 %n_start %c6
+    %c_ok:bool = ge.i64 %n_commit %c6
+    %i_sok:i64 = call @b2i(%s_ok)
+    %i_cok:i64 = call @b2i(%c_ok)
+    io.write_i64 %i_cb3
+    io.write_str @sep
+    io.write_i64 %i_cf3
+    io.write_str @sep
+    call.void @write_cstr(%cur_u3)
+    io.write_str @sep
+    io.write_i64 %fl3_n
+    io.write_str @sep
+    io.write_i64 %i_cb4
+    io.write_str @sep
+    io.write_i64 %i_cf4
+    io.write_str @sep
+    call.void @write_cstr(%cur_u4)
+    io.write_str @sep
+    call.void @write_cstr(%cur_u5)
+    io.write_str @sep
+    call.void @write_cstr(%cur_u6)
+    io.write_str @sep
+    io.write_i64 %i_le
+    io.write_str @sep
+    io.write_i64 %i_sok
+    io.write_str @sep
+    io.write_i64 %i_cok
+    io.write_str @sep
+    io.write_i64 %n_finish
+    io.write_nl
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end
+"#,
+        site_dir.display()
+    );
+
+    let src_path = dir.join("wk_nav_ta.linc");
+    fs::write(&src_path, &src).expect("write wk_nav_ta.linc");
+    let prog = frontend::load_program_from_file(&src_path).expect("load wk_nav_ta.linc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "wk_nav_ta diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let opt_rep = check_program_full(&opt_prog);
+    assert!(opt_rep.diagnostics.is_empty(), "wk_nav_ta opt diags: {:?}", opt_rep.diagnostics);
+
+    let expected = concat!(
+        "0|0|0|0|0|0|0|0|0|0|0|0|0|0|0|1|1|1|1|1|1\n",
+        "0|0|lincnav://app/page1.html|Page One|1|0|lincnav://app/page2.html|Page Two|1|0|lincnav://app/page1.html|Page One|lincnav://app/page2.html\n",
+        "0|1|lincnav://app/page1.html|1|1|0|lincnav://app/page2.html|lincnav://app/page1.html|lincnav://app/page1.html|0|1|1|6\n"
+    );
+
+    let img = arm64::compile_program(&opt_prog).expect("compile wk_nav_ta");
+    let bin = dir.join("wk_nav_ta_bin");
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+        .expect("macho wk_nav_ta");
+    let (code, out, err) = run_native_binary_full(&bin, &[], &[]).expect("run wk_nav_ta");
+    assert_eq!(code, 0, "wk_nav_ta exit != 0; stdout={} stderr={}", out, err);
+    assert_eq!(out, expected, "wk_nav_ta output mismatch");
+
+    let _ = fs::remove_dir_all(&dir);
+}

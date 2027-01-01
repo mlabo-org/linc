@@ -61,9 +61,30 @@ const @sel_init_http_resp:str = "initWithURL:statusCode:HTTPVersion:headerFields
 const @sel_did_recv_resp:str = "didReceiveResponse:"
 const @sel_did_recv_data:str = "didReceiveData:"
 const @sel_did_finish:str = "didFinish"
+const @sel_can_go_back:str = "canGoBack"
+const @sel_can_go_forward:str = "canGoForward"
+const @sel_is_loading:str = "isLoading"
+const @sel_go_back:str = "goBack"
+const @sel_go_forward:str = "goForward"
+const @sel_reload:str = "reload"
+const @sel_stop_loading:str = "stopLoading"
+const @sel_abs_str:str = "absoluteString"
+const @sel_title:str = "title"
+const @sel_bf_list:str = "backForwardList"
+const @sel_back_list:str = "backList"
+const @sel_forward_list:str = "forwardList"
+const @sel_current_item:str = "currentItem"
+const @sel_go_to_bf_item:str = "goToBackForwardListItem:"
+const @sel_set_nav_delegate:str = "setNavigationDelegate:"
+const @sel_nav_did_start:str = "webView:didStartProvisionalNavigation:"
+const @sel_nav_did_commit:str = "webView:didCommitNavigation:"
+const @sel_nav_did_finish:str = "webView:didFinishNavigation:"
+const @sel_nav_did_fail_prov:str = "webView:didFailProvisionalNavigation:withError:"
+const @sel_nav_did_fail:str = "webView:didFailNavigation:withError:"
 
 const @enc_did_recv_msg:str = "v@:@@"
 const @enc_scheme_task:str = "v@:@@"
+const @enc_nav_err:str = "v@:@@@"
 
 const @str_slash:str = "/"
 const @str_dotdot:str = ".."
@@ -921,4 +942,316 @@ pub fn @wk_config_set_dir_scheme_handler(%cfg:i64, %scheme_cstr:i64, %root_dir_c
   block @fail_pool(%p_out:i64)
     call.void @objc::objc_autoreleasePoolPop(%p_out)
     ret.bool %f_false
+end
+
+fn @wk_obj_url_utf8(%obj:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_o:bool = ne.i64 %obj %z
+    cbr %ok_o @get_url @ret_nil
+  block @get_url
+    %su_p:i64 = str.ptr @sel_url
+    %url:i64 = call @objc::objc_call0(%obj, %su_p)
+    %ok_u:bool = ne.i64 %url %z
+    cbr %ok_u @get_abs @ret_nil
+  block @get_abs
+    %sa_p:i64 = str.ptr @sel_abs_str
+    %abs_s:i64 = call @objc::objc_call0(%url, %sa_p)
+    %ok_a:bool = ne.i64 %abs_s %z
+    cbr %ok_a @to_utf8 @ret_nil
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%abs_s)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+fn @wk_obj_title_utf8(%obj:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_o:bool = ne.i64 %obj %z
+    cbr %ok_o @get_title @ret_nil
+  block @get_title
+    %st_p:i64 = str.ptr @sel_title
+    %ns_t:i64 = call @objc::objc_call0(%obj, %st_p)
+    %ok_t:bool = ne.i64 %ns_t %z
+    cbr %ok_t @to_utf8 @ret_nil
+  block @to_utf8
+    %u8:i64 = call @objc::objc_nsstring_utf8(%ns_t)
+    ret.i64 %u8
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_can_go_back(%wv:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @ask @ret_false
+  block @ask
+    %s_p:i64 = str.ptr @sel_can_go_back
+    %sel:i64 = call @objc::sel_registerName(%s_p)
+    %r:bool = call @objc::objc_msg_bool0(%wv, %sel)
+    ret.bool %r
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @wk_can_go_forward(%wv:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @ask @ret_false
+  block @ask
+    %s_p:i64 = str.ptr @sel_can_go_forward
+    %sel:i64 = call @objc::sel_registerName(%s_p)
+    %r:bool = call @objc::objc_msg_bool0(%wv, %sel)
+    ret.bool %r
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @wk_is_loading(%wv:i64) -> bool eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @ask @ret_false
+  block @ask
+    %s_p:i64 = str.ptr @sel_is_loading
+    %sel:i64 = call @objc::sel_registerName(%s_p)
+    %r:bool = call @objc::objc_msg_bool0(%wv, %sel)
+    ret.bool %r
+  block @ret_false
+    %f:bool = const.bool false
+    ret.bool %f
+end
+
+pub fn @wk_go_back(%wv:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @go @ret_nil
+  block @go
+    %s_p:i64 = str.ptr @sel_go_back
+    %nav:i64 = call @objc::objc_call0(%wv, %s_p)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_go_forward(%wv:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @go @ret_nil
+  block @go
+    %s_p:i64 = str.ptr @sel_go_forward
+    %nav:i64 = call @objc::objc_call0(%wv, %s_p)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_reload(%wv:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @go @ret_nil
+  block @go
+    %s_p:i64 = str.ptr @sel_reload
+    %nav:i64 = call @objc::objc_call0(%wv, %s_p)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_stop_loading(%wv:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @go @done
+  block @go
+    %s_p:i64 = str.ptr @sel_stop_loading
+    call.void @objc::objc_call_void0(%wv, %s_p)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @wk_url_utf8(%wv:i64) -> i64 eff[io]
+  block @entry
+    %u8:i64 = call @wk_obj_url_utf8(%wv)
+    ret.i64 %u8
+end
+
+pub fn @wk_title_utf8(%wv:i64) -> i64 eff[io]
+  block @entry
+    %u8:i64 = call @wk_obj_title_utf8(%wv)
+    ret.i64 %u8
+end
+
+pub fn @wk_back_forward_list(%wv:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @get @ret_nil
+  block @get
+    %s_p:i64 = str.ptr @sel_bf_list
+    %bfl:i64 = call @objc::objc_call0(%wv, %s_p)
+    ret.i64 %bfl
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_bf_back_list(%bf_list:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %bf_list %z
+    cbr %ok @get @ret_nil
+  block @get
+    %s_p:i64 = str.ptr @sel_back_list
+    %arr:i64 = call @objc::objc_call0(%bf_list, %s_p)
+    ret.i64 %arr
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_bf_forward_list(%bf_list:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %bf_list %z
+    cbr %ok @get @ret_nil
+  block @get
+    %s_p:i64 = str.ptr @sel_forward_list
+    %arr:i64 = call @objc::objc_call0(%bf_list, %s_p)
+    ret.i64 %arr
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_bf_current_item(%bf_list:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %bf_list %z
+    cbr %ok @get @ret_nil
+  block @get
+    %s_p:i64 = str.ptr @sel_current_item
+    %item:i64 = call @objc::objc_call0(%bf_list, %s_p)
+    ret.i64 %item
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_bf_item_url_utf8(%item:i64) -> i64 eff[io]
+  block @entry
+    %u8:i64 = call @wk_obj_url_utf8(%item)
+    ret.i64 %u8
+end
+
+pub fn @wk_bf_item_title_utf8(%item:i64) -> i64 eff[io]
+  block @entry
+    %u8:i64 = call @wk_obj_title_utf8(%item)
+    ret.i64 %u8
+end
+
+pub fn @wk_go_to_bf_item(%wv:i64, %item:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_wv:bool = ne.i64 %wv %z
+    %ok_it:bool = ne.i64 %item %z
+    %ok:bool = and.bool %ok_wv %ok_it
+    cbr %ok @go @ret_nil
+  block @go
+    %s_p:i64 = str.ptr @sel_go_to_bf_item
+    %nav:i64 = call @objc::objc_call1(%wv, %s_p, %item)
+    ret.i64 %nav
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @wk_webview_set_navigation_delegate(%wv:i64, %delegate:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @set @done
+  block @set
+    %s_p:i64 = str.ptr @sel_set_nav_delegate
+    call.void @objc::objc_call_void1(%wv, %s_p, %delegate)
+    br @done
+  block @done
+    ret.void
+end
+
+pub fn @wk_register_navigation_delegate_class(%cls_name_cstr:i64, %did_start_imp:i64, %did_commit_imp:i64, %did_finish_imp:i64, %did_fail_provisional_imp:i64, %did_fail_imp:i64) -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %ok_n:bool = ne.i64 %cls_name_cstr %z
+    cbr %ok_n @lookup @ret_nil
+  block @lookup
+    %existing:i64 = call @objc::objc_getClass(%cls_name_cstr)
+    %found:bool = ne.i64 %existing %z
+    cbr %found @ret_existing @find_super
+  block @ret_existing
+    ret.i64 %existing
+  block @find_super
+    %sup_p:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_p)
+    %ok_sup:bool = ne.i64 %sup %z
+    cbr %ok_sup @alloc_cls @ret_nil
+  block @alloc_cls
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cls_name_cstr, %z)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @chk_start @ret_nil
+  block @chk_start
+    %h_s:bool = ne.i64 %did_start_imp %z
+    cbr %h_s @add_start @chk_commit
+  block @add_start
+    %ss_p:i64 = str.ptr @sel_nav_did_start
+    %sel_s:i64 = call @objc::sel_registerName(%ss_p)
+    %enc_s:i64 = str.ptr @enc_did_recv_msg
+    %as:bool = call @objc::class_addMethod(%cls, %sel_s, %did_start_imp, %enc_s)
+    br @chk_commit
+  block @chk_commit
+    %h_c:bool = ne.i64 %did_commit_imp %z
+    cbr %h_c @add_commit @chk_finish
+  block @add_commit
+    %sc_p:i64 = str.ptr @sel_nav_did_commit
+    %sel_c:i64 = call @objc::sel_registerName(%sc_p)
+    %enc_c:i64 = str.ptr @enc_did_recv_msg
+    %ac:bool = call @objc::class_addMethod(%cls, %sel_c, %did_commit_imp, %enc_c)
+    br @chk_finish
+  block @chk_finish
+    %h_f:bool = ne.i64 %did_finish_imp %z
+    cbr %h_f @add_finish @chk_fail_prov
+  block @add_finish
+    %sf_p:i64 = str.ptr @sel_nav_did_finish
+    %sel_f:i64 = call @objc::sel_registerName(%sf_p)
+    %enc_f:i64 = str.ptr @enc_did_recv_msg
+    %af:bool = call @objc::class_addMethod(%cls, %sel_f, %did_finish_imp, %enc_f)
+    br @chk_fail_prov
+  block @chk_fail_prov
+    %h_fp:bool = ne.i64 %did_fail_provisional_imp %z
+    cbr %h_fp @add_fail_prov @chk_fail
+  block @add_fail_prov
+    %sfp_p:i64 = str.ptr @sel_nav_did_fail_prov
+    %sel_fp:i64 = call @objc::sel_registerName(%sfp_p)
+    %enc_fp:i64 = str.ptr @enc_nav_err
+    %afp:bool = call @objc::class_addMethod(%cls, %sel_fp, %did_fail_provisional_imp, %enc_fp)
+    br @chk_fail
+  block @chk_fail
+    %h_fl:bool = ne.i64 %did_fail_imp %z
+    cbr %h_fl @add_fail @register
+  block @add_fail
+    %sfl_p:i64 = str.ptr @sel_nav_did_fail
+    %sel_fl:i64 = call @objc::sel_registerName(%sfl_p)
+    %enc_fl:i64 = str.ptr @enc_nav_err
+    %afl:bool = call @objc::class_addMethod(%cls, %sel_fl, %did_fail_imp, %enc_fl)
+    br @register
+  block @register
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
 end

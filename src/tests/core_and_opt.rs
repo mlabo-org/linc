@@ -1633,3 +1633,39 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_top_level_non_str_const_diagnostic_hint() {
+    let bad_f64 = "module m\nconst @pi:f64 = 3.14\n";
+    let err_f64 = frontend::parse_program(bad_f64).expect_err("expected E_PARSE on const @pi:f64");
+    assert_eq!(err_f64[0].code, "E_PARSE");
+    assert!(
+        err_f64[0].fix_hint.contains("const.f64"),
+        "expected const.f64 hint, got: {}",
+        err_f64[0].fix_hint
+    );
+
+    let bad_i64 = "module m\nconst @limit:i64 = 10\n";
+    let err_i64 = frontend::parse_program(bad_i64).expect_err("expected E_PARSE on const @limit:i64");
+    assert_eq!(err_i64[0].code, "E_PARSE");
+    assert!(
+        err_i64[0].fix_hint.contains("const.i64"),
+        "expected const.i64 hint, got: {}",
+        err_i64[0].fix_hint
+    );
+
+    let bad_bool = "module m\nconst @flag:bool = true\n";
+    let err_bool = frontend::parse_program(bad_bool).expect_err("expected E_PARSE on const @flag:bool");
+    assert!(
+        err_bool[0].fix_hint.contains("const.bool"),
+        "expected const.bool hint, got: {}",
+        err_bool[0].fix_hint
+    );
+
+    let bad_untyped = "module m\nconst @plain = \"x\"\n";
+    let err_plain = frontend::parse_program(bad_untyped).expect_err("expected E_PARSE on untyped const");
+    assert_eq!(
+        err_plain[0].fix_hint,
+        "Use `@name:str` on the left-hand side of `=`."
+    );
+}

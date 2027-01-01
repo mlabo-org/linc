@@ -136,6 +136,8 @@ pub fn @objc_autorelease(%obj:i64) -> i64 eff[io]
     ret.i64 %z
 end
 
+# Selector-by-cstr convenience wrappers: suffix N (0/1/2) is the number of ObjC method arguments
+# after (%recv, %sel_cstr), so total linc arguments = N + 2 (no implicit zero/default args).
 pub fn @objc_call0(%recv:i64, %sel_cstr:i64) -> i64 eff[io]
   block @entry
     %sel:i64 = call @sel_registerName(%sel_cstr)

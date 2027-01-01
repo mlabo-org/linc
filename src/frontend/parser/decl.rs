@@ -501,11 +501,24 @@ pub(super) fn parse_str_const(line: &str, line_no: usize, is_pub: bool) -> Resul
         .strip_prefix('@')
         .and_then(|s| s.strip_suffix(":str"))
         .ok_or_else(|| {
+            let hint = if let Some((_, ty)) = lhs.split_once(':') {
+                let ty = ty.trim();
+                if matches!(ty, "i64" | "f32" | "f64" | "bool") {
+                    format!(
+                        "Top-level `const` only supports `:str`. Define `{}` constants inside a function with `const.{} <value>`.",
+                        ty, ty
+                    )
+                } else {
+                    "Use `@name:str` on the left-hand side of `=`.".to_string()
+                }
+            } else {
+                "Use `@name:str` on the left-hand side of `=`.".to_string()
+            };
             Diagnostic::new(
                 "E_PARSE",
                 line_no,
                 format!("invalid string constant header `{}`", lhs),
-                "Use `@name:str` on the left-hand side of `=`.",
+                hint,
             )
         })?;
     if !is_ident(name) {

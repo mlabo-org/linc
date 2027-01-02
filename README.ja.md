@@ -67,7 +67,7 @@ end
   - `linc_metal_gpu` / `linc_metal_window` — Apple Silicon Metal コンピュートシェーダと 60fps ゼロコピー `MTLBuffer` -> `CGImageCreate` 描画
   - `linc_live_studio` — 4 コア ロックフリー `pthread` ＋ ARMv8.1 LSE アトミック 3D レイトレーサ（AppKit 操作付き）
   - `linc_kv_httpd` — `/usr/lib/libsqlite3.dylib` 連携のマルチスレッド ループバック HTTP/1.1 サーバ
-  - `linc_webview_demo` — ネイティブ `WKWebView` ＋ `WKScriptMessageHandler` 連携デモ
+  - `linc_webview_demo` — ネイティブ `WKWebView` ＋ `WKScriptMessageHandler` 連携デモ（`NSView` 左下原点の上端ツールバー＋`app_view_set_autoresizing` リサイズ追従付き）
 
 ---
 

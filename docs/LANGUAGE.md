@@ -182,3 +182,11 @@ switch_notes = "Optional switcher notes"
 ```
 
 Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stamp `__TEXT,__linc_meta` and `Info.plist` `LincMetadata`, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, and ad-hoc sign inside-out (`codesign -s -`). `-o` is the `.app` bundle path itself (for example `dist/MyApp.app`), **not** a parent directory; `linc bundle` validates `-o` before building and refuses paths that do not end in `.app`, overlap project/source/input directories, or point to an existing non-bundle directory. Inspect any emitted binary or `.app` bundle with `linc inspect <target> [--json]`.
+
+### AppKit GUI Layout & Resizing (`std/appkit.linc`)
+
+- **Bottom-left coordinates**: macOS `NSView` defaults to bottom-left origin (`y = 0` is the bottom edge). For a top toolbar of height `bar_h` above a main view inside a window of height `win_h`, place the toolbar at `y = win_h - bar_h` and the lower main view at `y = 0, h = win_h - bar_h`.
+- **Resizable subviews**: Whenever adding child views to a container `NSView` (`@app_view_container_create` + `@app_view_add_subview`), call `@app_view_set_autoresizing` (or handle `windowDidResize:`) using the exported `std/appkit` helpers (discoverable via `linc std-index appkit`):
+  - Bit flags: `@app_autoresize_min_x_margin` (`1`), `@app_autoresize_width_sizable` (`2`), `@app_autoresize_max_x_margin` (`4`), `@app_autoresize_min_y_margin` (`8`), `@app_autoresize_height_sizable` (`16`), `@app_autoresize_max_y_margin` (`32`).
+  - Common presets: `@app_autoresize_fill` (`18`, full width/height stretch), `@app_autoresize_top_width` (`10`, top-pinned + stretch width), `@app_autoresize_top_left` (`8`, top-left pinned), `@app_autoresize_top_right` (`9`, top-right pinned).
+- See `examples/apps/linc_webview_demo/main.linc` for a minimal composite top-toolbar + `WKWebView` layout with autoresizing.

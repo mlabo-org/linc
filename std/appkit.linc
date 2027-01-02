@@ -1489,6 +1489,47 @@ pub fn @app_window_set_min_size(%win:i64, %w:f64, %h:f64) -> void eff[io]
     ret.void
 end
 
+pub fn @app_view_container_create(%x:f64, %y:f64, %w:f64, %h:f64) -> i64 eff[io]
+  block @entry
+    %rect:i64 = stack.alloc.struct @cg::CGRect
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @cls_nsview
+    %cls:i64 = call @objc::objc_getClass(%cn)
+    %ok_cls:bool = ne.i64 %cls %z
+    cbr %ok_cls @make @ret_nil
+  block @make
+    call.void @cg::cg_rect_set(%rect, %x, %y, %w, %h)
+    %view:i64 = call @app_view_create(%cls, %rect)
+    ret.i64 %view
+  block @ret_nil
+    ret.i64 %z
+end
+
+pub fn @app_view_frame(%view:i64) -> val(@cg::CGRect) eff[io]
+  block @entry
+    %r:i64 = stack.alloc.struct @cg::CGRect
+    %sn:i64 = str.ptr @sel_frame
+    %sel:i64 = call @objc::sel_registerName(%sn)
+    call.sret @cg::CGRect %r @msg_ret_rect(%view, %sel)
+    ret.struct @cg::CGRect %r
+end
+
+# NSView defaults to bottom-left coordinates (y = 0 is the bottom edge):
+#   top bar:    y = win_h - bar_h, h = bar_h
+#   main below: y = 0,             h = win_h - bar_h
+#
+# NSViewAutoresizingMask bit flags (combine with `or.i64` or use presets below):
+#   MinXMargin    =  1  (flexible left margin)
+#   WidthSizable  =  2  (flexible width)
+#   MaxXMargin    =  4  (flexible right margin)
+#   MinYMargin    =  8  (flexible bottom margin -> pinned to top edge)
+#   HeightSizable = 16  (flexible height)
+#   MaxYMargin    = 32  (flexible top margin -> pinned to bottom edge)
+# Common presets:
+#   @app_autoresize_fill()      = 18 (WidthSizable | HeightSizable: fill container)
+#   @app_autoresize_top_width() = 10 (WidthSizable | MinYMargin: top bar / full-width field)
+#   @app_autoresize_top_left()  =  8 (MinYMargin: top-left button/label)
+#   @app_autoresize_top_right() =  9 (MinXMargin | MinYMargin: top-right button/label)
 pub fn @app_view_set_autoresizing(%view:i64, %mask:i64) -> void eff[io]
   block @entry
     %z:i64 = const.i64 0
@@ -1502,3 +1543,74 @@ pub fn @app_view_set_autoresizing(%view:i64, %mask:i64) -> void eff[io]
   block @done
     ret.void
 end
+
+pub fn @app_autoresize_min_x_margin() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 1
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_width_sizable() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 2
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_max_x_margin() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 4
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_min_y_margin() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 8
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_height_sizable() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 16
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_max_y_margin() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 32
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_fill() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 18
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_top_width() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 10
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_top_left() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 8
+    ret.i64 %v
+end
+
+pub fn @app_autoresize_top_right() -> i64 eff[pure]
+  block @entry
+    %v:i64 = const.i64 9
+    ret.i64 %v
+end
+
+test autoresize_min_x call @app_autoresize_min_x_margin() == 1
+test autoresize_width call @app_autoresize_width_sizable() == 2
+test autoresize_max_x call @app_autoresize_max_x_margin() == 4
+test autoresize_min_y call @app_autoresize_min_y_margin() == 8
+test autoresize_height call @app_autoresize_height_sizable() == 16
+test autoresize_max_y call @app_autoresize_max_y_margin() == 32
+test autoresize_fill call @app_autoresize_fill() == 18
+test autoresize_top_width call @app_autoresize_top_width() == 10
+test autoresize_top_left call @app_autoresize_top_left() == 8
+test autoresize_top_right call @app_autoresize_top_right() == 9

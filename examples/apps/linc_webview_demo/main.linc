@@ -11,11 +11,20 @@ const @app_name:str = "LincWebViewDemo"
 const @win_title:str = "Linc WebView Demo"
 const @win_del_cls:str = "LincWebViewWinDelegate"
 const @msg_handler_cls:str = "LincWebViewScriptHandler"
+const @ctrl_cls_name:str = "LincWebViewToolbarCtrl"
+const @cls_nsobject:str = "NSObject"
 const @handler_name:str = "lincBridge"
 const @sel_alloc:str = "alloc"
 const @sel_init:str = "init"
+const @sel_on_reload:str = "onReload:"
+const @sel_on_ping:str = "onPing:"
+const @types_action:str = "v@:@"
+const @btn_reload:str = "Reload"
+const @btn_ping:str = "Ping"
+const @addr_initial:str = "linc://webview-demo (bottom-left NSView + autoresizing)"
 const @js_smoke:str = "document.title"
-const @html_doc:str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linc WebView</title><style>body{margin:0;padding:32px;font-family:-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",system-ui,sans-serif;background:#f5f5f7;color:#1d1d1f;}h1{font-size:24px;margin:0 0 12px;}p{font-size:14px;line-height:1.6;margin:0 0 16px;}button{padding:8px 16px;border-radius:8px;border:1px solid #d2d2d7;background:#fff;font:inherit;cursor:pointer;}</style></head><body><h1>linc Native WKWebView</h1><p>Zero-dependency ARM64 Mach-O AppKit + WebKit demo.</p><button onclick=\"window.webkit.messageHandlers.lincBridge.postMessage('ping')\">Send Ping</button></body></html>"
+const @js_toolbar_ping:str = "window.webkit.messageHandlers.lincBridge.postMessage('toolbar-ping')"
+const @html_doc:str = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linc WebView</title><style>body{margin:0;padding:32px;font-family:-apple-system,BlinkMacSystemFont,\"Hiragino Sans\",system-ui,sans-serif;background:#f5f5f7;color:#1d1d1f;}h1{font-size:24px;margin:0 0 12px;}p{font-size:14px;line-height:1.6;margin:0 0 16px;}button{padding:8px 16px;border-radius:8px;border:1px solid #d2d2d7;background:#fff;font:inherit;cursor:pointer;}</style></head><body><h1>linc Native WKWebView</h1><p>Zero-dependency ARM64 Mach-O AppKit + WebKit demo with top toolbar and live window resize tracking.</p><button onclick=\"window.webkit.messageHandlers.lincBridge.postMessage('ping')\">Send Ping</button></body></html>"
 const @out_prefix:str = "webview_ok="
 const @out_cfg:str = " cfg_ok="
 const @out_handler:str = " handler_ok="
@@ -24,7 +33,69 @@ const @out_eval:str = " eval_ok=1"
 const @msg_prefix:str = "bridge="
 
 static @g_app_ptr:bytes[8]
+static @g_wv_ptr:bytes[8]
 static @g_msg_count:bytes[8]
+
+fn @on_reload_action(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %wp:i64 = static.ptr @g_wv_ptr
+    %wv:i64 = mem.load.i64 %wp %z
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @reload @done
+  block @reload
+    %html:i64 = str.ptr @html_doc
+    %nav:i64 = call @wk::wk_load_html(%wv, %html, %z)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @on_ping_action(%self:i64, %cmd:i64, %sender:i64) -> void eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %wp:i64 = static.ptr @g_wv_ptr
+    %wv:i64 = mem.load.i64 %wp %z
+    %ok:bool = ne.i64 %wv %z
+    cbr %ok @ping @done
+  block @ping
+    %js:i64 = str.ptr @js_toolbar_ping
+    call.void @wk::wk_eval_js(%wv, %js, %z)
+    br @done
+  block @done
+    ret.void
+end
+
+fn @register_toolbar_ctrl() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %cn:i64 = str.ptr @ctrl_cls_name
+    %existing:i64 = call @objc::objc_getClass(%cn)
+    %has_ex:bool = ne.i64 %existing %z
+    cbr %has_ex @ret_ex @create
+  block @ret_ex
+    ret.i64 %existing
+  block @create
+    %sup_n:i64 = str.ptr @cls_nsobject
+    %sup:i64 = call @objc::objc_getClass(%sup_n)
+    %cls:i64 = call @objc::objc_allocateClassPair(%sup, %cn, %z)
+    %ok:bool = ne.i64 %cls %z
+    cbr %ok @add_methods @ret_nil
+  block @add_methods
+    %t_p:i64 = str.ptr @types_action
+    %sr_p:i64 = str.ptr @sel_on_reload
+    %sr:i64 = call @objc::sel_registerName(%sr_p)
+    %imp_r:i64 = fn.ptr @on_reload_action
+    %ok_r:bool = call @objc::class_addMethod(%cls, %sr, %imp_r, %t_p)
+    %sp_p:i64 = str.ptr @sel_on_ping
+    %sp:i64 = call @objc::sel_registerName(%sp_p)
+    %imp_p:i64 = fn.ptr @on_ping_action
+    %ok_p:bool = call @objc::class_addMethod(%cls, %sp, %imp_p, %t_p)
+    call.void @objc::objc_registerClassPair(%cls)
+    ret.i64 %cls
+  block @ret_nil
+    ret.i64 %z
+end
 
 fn @b2i(%b:bool) -> i64 eff[pure]
   block @entry
@@ -120,12 +191,20 @@ fn @main() -> i64 eff[io]
     %menu:i64 = call @app::app_setup_standard_menu(%app_obj, %an_p)
 
     # Resizable titled closable miniaturizable window (NSWindowStyleMask = 15)
+    # macOS NSView uses bottom-left coordinates (y = 0 is the bottom edge):
+    #   top toolbar: y = win_h - bar_h (516), controls at y = 524, h = 28
+    #   main view:   y = 0,                   h = win_h - bar_h (516)
     %style:i64 = const.i64 15
     %f0:f64 = const.f64 0.0
     %w800:f64 = const.f64 800.0
     %h560:f64 = const.f64 560.0
+    %min_w:f64 = const.f64 480.0
+    %min_h:f64 = const.f64 320.0
+    %bar_h:f64 = const.f64 44.0
+    %web_h:f64 = sub.f64 %h560 %bar_h
     %wt:i64 = str.ptr @win_title
     %win:i64 = call @app::app_create_window(%f0, %f0, %w800, %h560, %style, %wt)
+    call.void @app::app_window_set_min_size(%win, %min_w, %min_h)
     call.void @app::app_window_center(%win)
 
     %dcls_name:i64 = str.ptr @win_del_cls
@@ -134,7 +213,11 @@ fn @main() -> i64 eff[io]
     %del:i64 = call @alloc_init_obj(%dcls)
     call.void @app::app_window_set_delegate(%win, %del)
 
-    # Configure WKWebView + WKScriptMessageHandler
+    # Root container NSView hosting top toolbar controls + resizable WKWebView below
+    %root:i64 = call @app::app_view_container_create(%f0, %f0, %w800, %h560)
+    call.void @app::app_window_set_content_view(%win, %root)
+
+    # Configure WKWebView + WKScriptMessageHandler (bottom region: y = 0, h = win_h - bar_h)
     %cfg:i64 = call @wk::wk_config_create()
     %hcls_name:i64 = str.ptr @msg_handler_cls
     %imp_msg:i64 = fn.ptr @on_script_message
@@ -144,9 +227,45 @@ fn @main() -> i64 eff[io]
     call.void @wk::wk_config_add_script_handler(%cfg, %handler, %hname)
 
     %frame:i64 = stack.alloc.struct @cg::CGRect
-    call.void @cg::cg_rect_set(%frame, %f0, %f0, %w800, %h560)
+    call.void @cg::cg_rect_set(%frame, %f0, %f0, %w800, %web_h)
     %wv:i64 = call @wk::wk_webview_create(%cfg, %frame)
-    call.void @app::app_window_set_content_view(%win, %wv)
+    %wv_p:i64 = static.ptr @g_wv_ptr
+    mem.store.i64 %wv_p %z %wv
+    %mask_fill:i64 = call @app::app_autoresize_fill()
+    call.void @app::app_view_set_autoresizing(%wv, %mask_fill)
+    call.void @app::app_view_add_subview(%root, %wv)
+
+    # Top toolbar controls (pinned to top edge in bottom-left NSView coordinates: y = web_h + 8)
+    %ccls:i64 = call @register_toolbar_ctrl()
+    %ctrl:i64 = call @alloc_init_obj(%ccls)
+    %pad8:f64 = const.f64 8.0
+    %ctrl_y:f64 = add.f64 %web_h %pad8
+    %ctrl_h:f64 = const.f64 28.0
+    %mask_tl:i64 = call @app::app_autoresize_top_left()
+    %mask_tw:i64 = call @app::app_autoresize_top_width()
+    %mask_tr:i64 = call @app::app_autoresize_top_right()
+
+    %x10:f64 = const.f64 10.0
+    %w72:f64 = const.f64 72.0
+    %lbl_reload:i64 = str.ptr @btn_reload
+    %act_reload:i64 = str.ptr @sel_on_reload
+    %btn_r:i64 = call @app::app_button_create(%x10, %ctrl_y, %w72, %ctrl_h, %lbl_reload, %ctrl, %act_reload)
+    call.void @app::app_view_set_autoresizing(%btn_r, %mask_tl)
+    call.void @app::app_view_add_subview(%root, %btn_r)
+
+    %x90:f64 = const.f64 90.0
+    %w620:f64 = const.f64 620.0
+    %addr_txt:i64 = str.ptr @addr_initial
+    %addr:i64 = call @app::app_textfield_create(%x90, %ctrl_y, %w620, %ctrl_h, %addr_txt)
+    call.void @app::app_view_set_autoresizing(%addr, %mask_tw)
+    call.void @app::app_view_add_subview(%root, %addr)
+
+    %x718:f64 = const.f64 718.0
+    %lbl_ping:i64 = str.ptr @btn_ping
+    %act_ping:i64 = str.ptr @sel_on_ping
+    %btn_p:i64 = call @app::app_button_create(%x718, %ctrl_y, %w72, %ctrl_h, %lbl_ping, %ctrl, %act_ping)
+    call.void @app::app_view_set_autoresizing(%btn_p, %mask_tr)
+    call.void @app::app_view_add_subview(%root, %btn_p)
 
     %html:i64 = str.ptr @html_doc
     %nav:i64 = call @wk::wk_load_html(%wv, %html, %z)

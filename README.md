@@ -67,7 +67,7 @@ Running `./bin/linc check examples/bad_contract.linc --json` immediately exits n
   - `linc_metal_gpu` / `linc_metal_window` — Apple Silicon Metal compute shaders and 60fps zero-copy `MTLBuffer` -> `CGImageCreate` window presentation.
   - `linc_live_studio` — 4-core lock-free `pthread` + ARMv8.1 LSE atomic 3D raytracer with AppKit UI controls.
   - `linc_kv_httpd` — Multi-threaded loopback HTTP/1.1 server backed by `/usr/lib/libsqlite3.dylib`.
-  - `linc_webview_demo` — Native `WKWebView` + `WKScriptMessageHandler` bridge.
+  - `linc_webview_demo` — Native `WKWebView` + `WKScriptMessageHandler` bridge in a resizable AppKit container (`NSView` bottom-left top toolbar + `app_view_set_autoresizing`).
 
 ---
 

@@ -3680,3 +3680,174 @@ bundle_id = "org.mlabo.source-named"
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_appkit_bottom_left_layout_and_autoresizing_resize_native() {
+    let dir = env::temp_dir().join(format!("linc_appkit_autoresize_{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    let src = r#"module appkit_autoresize_test
+
+import "std/appkit.linc" as app
+import "std/cg.linc" as cg
+import "std/objc.linc" as objc
+
+const @title:str = "AutoresizeTest"
+const @btn_l:str = "Back"
+const @btn_r:str = "Go"
+const @addr_s:str = "https://example.com"
+const @sep:str = "|"
+
+fn @write_rect(%r:i64) -> void eff[io]
+  block @entry
+    %orig:i64 = field.ptr @cg::CGRect.origin %r
+    %sz:i64 = field.ptr @cg::CGRect.size %r
+    %x:f64 = field.load @cg::CGPoint.x %orig
+    %y:f64 = field.load @cg::CGPoint.y %orig
+    %w:f64 = field.load @cg::CGSize.width %sz
+    %h:f64 = field.load @cg::CGSize.height %sz
+    %ix:i64 = f64.to_i64 %x
+    %iy:i64 = f64.to_i64 %y
+    %iw:i64 = f64.to_i64 %w
+    %ih:i64 = f64.to_i64 %h
+    io.write_i64 %ix
+    io.write_str @sep
+    io.write_i64 %iy
+    io.write_str @sep
+    io.write_i64 %iw
+    io.write_str @sep
+    io.write_i64 %ih
+    io.write_nl
+    ret.void
+end
+
+fn @main() -> i64 eff[io]
+  block @entry
+    %z:i64 = const.i64 0
+    %pool:i64 = call @objc::objc_autoreleasePoolPush()
+    %app_obj:i64 = call @app::app_shared()
+
+    # Print all 10 autoresizing bit/preset helpers
+    %m_minx:i64 = call @app::app_autoresize_min_x_margin()
+    %m_w:i64 = call @app::app_autoresize_width_sizable()
+    %m_maxx:i64 = call @app::app_autoresize_max_x_margin()
+    %m_miny:i64 = call @app::app_autoresize_min_y_margin()
+    %m_h:i64 = call @app::app_autoresize_height_sizable()
+    %m_maxy:i64 = call @app::app_autoresize_max_y_margin()
+    %m_fill:i64 = call @app::app_autoresize_fill()
+    %m_tw:i64 = call @app::app_autoresize_top_width()
+    %m_tl:i64 = call @app::app_autoresize_top_left()
+    %m_tr:i64 = call @app::app_autoresize_top_right()
+
+    io.write_i64 %m_minx
+    io.write_str @sep
+    io.write_i64 %m_w
+    io.write_str @sep
+    io.write_i64 %m_maxx
+    io.write_str @sep
+    io.write_i64 %m_miny
+    io.write_str @sep
+    io.write_i64 %m_h
+    io.write_str @sep
+    io.write_i64 %m_maxy
+    io.write_str @sep
+    io.write_i64 %m_fill
+    io.write_str @sep
+    io.write_i64 %m_tw
+    io.write_str @sep
+    io.write_i64 %m_tl
+    io.write_str @sep
+    io.write_i64 %m_tr
+    io.write_nl
+
+    # Create a borderless window (style=0) so window frame == content rect (800x560)
+    %f0:f64 = const.f64 0.0
+    %w800:f64 = const.f64 800.0
+    %h560:f64 = const.f64 560.0
+    %t_p:i64 = str.ptr @title
+    %win:i64 = call @app::app_create_window(%f0, %f0, %w800, %h560, %z, %t_p)
+
+    # Bottom-left NSView layout: top bar at y=516 (h=44, controls at y=524, h=28), main at y=0 (h=516)
+    %root:i64 = call @app::app_view_container_create(%f0, %f0, %w800, %h560)
+    call.void @app::app_window_set_content_view(%win, %root)
+
+    %h516:f64 = const.f64 516.0
+    %main_v:i64 = call @app::app_view_container_create(%f0, %f0, %w800, %h516)
+    call.void @app::app_view_set_autoresizing(%main_v, %m_fill)
+    call.void @app::app_view_add_subview(%root, %main_v)
+
+    %y524:f64 = const.f64 524.0
+    %h28:f64 = const.f64 28.0
+    %x10:f64 = const.f64 10.0
+    %w72:f64 = const.f64 72.0
+    %bl_p:i64 = str.ptr @btn_l
+    %left_b:i64 = call @app::app_button_create(%x10, %y524, %w72, %h28, %bl_p, %z, %z)
+    call.void @app::app_view_set_autoresizing(%left_b, %m_tl)
+    call.void @app::app_view_add_subview(%root, %left_b)
+
+    %x90:f64 = const.f64 90.0
+    %w620:f64 = const.f64 620.0
+    %as_p:i64 = str.ptr @addr_s
+    %addr:i64 = call @app::app_textfield_create(%x90, %y524, %w620, %h28, %as_p)
+    call.void @app::app_view_set_autoresizing(%addr, %m_tw)
+    call.void @app::app_view_add_subview(%root, %addr)
+
+    %x718:f64 = const.f64 718.0
+    %br_p:i64 = str.ptr @btn_r
+    %right_b:i64 = call @app::app_button_create(%x718, %y524, %w72, %h28, %br_p, %z, %z)
+    call.void @app::app_view_set_autoresizing(%right_b, %m_tr)
+    call.void @app::app_view_add_subview(%root, %right_b)
+
+    # Grow window by +200 width, +140 height -> 1000x700
+    %new_rect:i64 = stack.alloc.struct @cg::CGRect
+    %w1000:f64 = const.f64 1000.0
+    %h700:f64 = const.f64 700.0
+    call.void @cg::cg_rect_set(%new_rect, %f0, %f0, %w1000, %h700)
+    %bfalse:bool = const.bool false
+    call.void @app::app_window_set_frame(%win, %new_rect, %bfalse)
+
+    %rf_main:i64 = stack.alloc.struct @cg::CGRect
+    %rf_left:i64 = stack.alloc.struct @cg::CGRect
+    %rf_addr:i64 = stack.alloc.struct @cg::CGRect
+    %rf_right:i64 = stack.alloc.struct @cg::CGRect
+    call.sret @cg::CGRect %rf_main @app::app_view_frame(%main_v)
+    call.sret @cg::CGRect %rf_left @app::app_view_frame(%left_b)
+    call.sret @cg::CGRect %rf_addr @app::app_view_frame(%addr)
+    call.sret @cg::CGRect %rf_right @app::app_view_frame(%right_b)
+
+    call.void @write_rect(%rf_main)
+    call.void @write_rect(%rf_left)
+    call.void @write_rect(%rf_addr)
+    call.void @write_rect(%rf_right)
+
+    call.void @objc::objc_autoreleasePoolPop(%pool)
+    ret.i64 %z
+end
+"#;
+
+    let src_path = dir.join("autoresize.linc");
+    fs::write(&src_path, src).expect("write autoresize.linc");
+    let prog = frontend::load_program_from_file(&src_path).expect("load autoresize.linc");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+
+    let opt_prog = opt::optimize_program(&prog);
+    let img = arm64::compile_program(&opt_prog).expect("compile autoresize");
+    let bin = dir.join("autoresize_bin");
+    macho::write_macho_arm64_ex(&bin, &img.bytes, &img.imports, &img.symbols, img.bss_size)
+        .expect("emit macho");
+    let (code, out, err) = run_native_binary_full(&bin, &[], &[]).expect("run autoresize");
+    assert_eq!(code, 0, "exit != 0; stdout={} stderr={}", out, err);
+
+    let expected = concat!(
+        "1|2|4|8|16|32|18|10|8|9\n",
+        "0|0|1000|656\n",
+        "10|664|72|28\n",
+        "90|664|820|28\n",
+        "918|664|72|28\n"
+    );
+    assert_eq!(out, expected, "unexpected resized frames:\n{}", out);
+
+    let _ = fs::remove_dir_all(&dir);
+}

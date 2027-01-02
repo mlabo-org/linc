@@ -1,8 +1,10 @@
 use std::collections::HashSet;
+use std::env;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::{Component, Path, PathBuf};
+use std::process::{self, Command};
 
 use crate::project::{BundleSpec, ProjectSpec};
 use crate::stamp::BuildStamp;
@@ -13,6 +15,283 @@ pub struct SignedAppBundleArtifact {
     pub app_path: PathBuf,
     pub executable_path: PathBuf,
     pub plist_path: PathBuf,
+}
+
+/// Validates and normalizes `out_app_path` before compilation, staging, or replacement so
+/// `linc bundle -o` can never delete a source directory, parent directory, or non-bundle folder.
+pub fn validate_bundle_output_path(
+    spec: &ProjectSpec,
+    out_app_path: &Path,
+) -> Result<PathBuf, String> {
+    if out_app_path.as_os_str().is_empty() {
+        return Err("bundle output path `-o` must not be empty".to_string());
+    }
+
+    let suggested_app_name = spec
+        .bundle
+        .as_ref()
+        .map(|b| b.app_name.trim())
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+        .unwrap_or_else(|| {
+            let n = spec.name.trim();
+            if !n.is_empty() && !n.contains('/') && !n.contains('\\') {
+                n
+            } else {
+                "App"
+            }
+        });
+    let default_dist_hint = format!("dist/{}.app", suggested_app_name);
+
+    // Strip trailing separators and redundant `.` components so sibling temp paths are safe.
+    let normalized: PathBuf = out_app_path.components().collect();
+    if normalized.as_os_str().is_empty() {
+        return Err(format!(
+            "invalid bundle output path `{}` (try `-o {}`)",
+            out_app_path.display(),
+            default_dist_hint
+        ));
+    }
+
+    let valid_app_name = normalized
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|fname| fname.strip_suffix(".app"))
+        .map(|stem| !stem.is_empty() && stem != "." && stem != "..")
+        .unwrap_or(false);
+
+    if !valid_app_name {
+        let is_existing_dir = fs::metadata(&normalized).map(|m| m.is_dir()).unwrap_or(false);
+        if is_existing_dir {
+            let resolved_out = resolve_abs_lexical(&normalized).ok();
+            let resolved_root = resolve_abs_lexical(&spec.root_dir).ok();
+            let resolved_cwd = env::current_dir().ok().and_then(|d| resolve_abs_lexical(&d).ok());
+            let same_as_source_or_cwd = resolved_out.as_ref().is_some()
+                && (resolved_out == resolved_root || resolved_out == resolved_cwd);
+            let hint = if same_as_source_or_cwd || normalized == Path::new(".") {
+                default_dist_hint.clone()
+            } else {
+                normalized
+                    .join(format!("{}.app", suggested_app_name))
+                    .display()
+                    .to_string()
+            };
+            return Err(format!(
+                "refusing bundle output path `{}`: `-o` expects the `.app` bundle path itself, not a directory (try `-o {}`)",
+                out_app_path.display(),
+                hint
+            ));
+        }
+        let hint = match normalized.file_name().and_then(|s| s.to_str()) {
+            Some(fname) if !fname.is_empty() && fname != ".app" => {
+                format!("{}.app", normalized.display())
+            }
+            _ => default_dist_hint.clone(),
+        };
+        return Err(format!(
+            "refusing bundle output path `{}`: `-o` must be a `.app` bundle path (try `-o {}`)",
+            out_app_path.display(),
+            hint
+        ));
+    }
+
+    let resolved_out = resolve_abs_lexical(&normalized)?;
+    if resolved_out.parent().is_none() {
+        return Err(format!(
+            "refusing bundle output path `{}`: cannot output to filesystem root (try `-o {}`)",
+            out_app_path.display(),
+            default_dist_hint
+        ));
+    }
+
+    // Protect project root, entry, manifest, module roots, bundle inputs, and cwd from deletion.
+    let mut protected: Vec<(String, PathBuf)> = vec![
+        ("project root".to_string(), spec.root_dir.clone()),
+        ("entry source file".to_string(), spec.entry_path.clone()),
+    ];
+    if let Some(ref m) = spec.manifest_path {
+        protected.push(("`linc.toml` manifest".to_string(), m.clone()));
+    }
+    for (alias, root) in &spec.module_roots {
+        protected.push((format!("module root `{}`", alias), root.clone()));
+    }
+    if let Some(ref bundle) = spec.bundle {
+        if let Some(ref icon) = bundle.icon {
+            protected.push(("bundle icon".to_string(), icon.clone()));
+        }
+        for res in &bundle.resources {
+            protected.push(("bundle resource".to_string(), res.clone()));
+        }
+        for fw in &bundle.frameworks {
+            protected.push(("bundle framework".to_string(), fw.clone()));
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        protected.push(("current working directory".to_string(), cwd));
+    }
+
+    for (label, raw_path) in &protected {
+        let resolved_protected = resolve_abs_lexical(raw_path)?;
+        if resolved_protected == resolved_out || resolved_protected.starts_with(&resolved_out) {
+            return Err(format!(
+                "refusing bundle output path `{}`: it overlaps or contains {} `{}` (write to a separate `.app` path such as `-o {}`)",
+                out_app_path.display(),
+                label,
+                raw_path.display(),
+                default_dist_hint
+            ));
+        }
+    }
+
+    // Prevent placing the output bundle inside a directory resource/framework (recursive copy).
+    if let Some(ref bundle) = spec.bundle {
+        for input_path in bundle.resources.iter().chain(bundle.frameworks.iter()) {
+            if input_path.is_dir() {
+                let resolved_in = resolve_abs_lexical(input_path)?;
+                if resolved_out.starts_with(&resolved_in) {
+                    return Err(format!(
+                        "refusing bundle output path `{}`: output cannot be placed inside declared bundle input directory `{}` (try `-o {}`)",
+                        out_app_path.display(),
+                        input_path.display(),
+                        default_dist_hint
+                    ));
+                }
+            }
+        }
+    }
+
+    // Inspect any existing filesystem entry before ever allowing atomic replacement.
+    match fs::symlink_metadata(&normalized) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "failed to inspect bundle output path `{}`: {}",
+                out_app_path.display(),
+                e
+            ));
+        }
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to replace symlink `{}`: `-o` must point to a real `.app` bundle directory, not a symlink",
+                    out_app_path.display()
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "refusing to overwrite non-directory file `{}`: `-o` expects a `.app` bundle directory path",
+                    out_app_path.display()
+                ));
+            }
+            verify_replaceable_app_dir(&normalized, out_app_path, &default_dist_hint)?;
+        }
+    }
+
+    Ok(normalized)
+}
+
+fn verify_replaceable_app_dir(
+    normalized: &Path,
+    display_path: &Path,
+    dist_hint: &str,
+) -> Result<(), String> {
+    let mut entry_names: Vec<String> = Vec::new();
+    for entry in fs::read_dir(normalized).map_err(|e| {
+        format!(
+            "failed to read existing bundle directory `{}`: {}",
+            display_path.display(),
+            e
+        )
+    })? {
+        let entry = entry.map_err(|e| {
+            format!(
+                "failed to read entry in `{}`: {}",
+                display_path.display(),
+                e
+            )
+        })?;
+        entry_names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+
+    // Replacing a completely empty `.app` directory cannot lose any files.
+    if entry_names.is_empty() {
+        return Ok(());
+    }
+
+    for name in &entry_names {
+        if !matches!(name.as_str(), "Contents" | ".DS_Store" | "Icon\r") {
+            return Err(format!(
+                "refusing to replace existing directory `{}`: unexpected top-level entry `{}` (only existing macOS `.app` bundles can be replaced; write to a dedicated path such as `-o {}`)",
+                display_path.display(),
+                name,
+                dist_hint
+            ));
+        }
+    }
+
+    let info_plist = normalized.join("Contents").join("Info.plist");
+    let macos_dir = normalized.join("Contents").join("MacOS");
+    let has_plist = fs::symlink_metadata(&info_plist)
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    let has_macos_dir = fs::symlink_metadata(&macos_dir)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if !has_plist || !has_macos_dir {
+        return Err(format!(
+            "refusing to replace existing directory `{}`: missing `Contents/Info.plist` or `Contents/MacOS` (not a recognized macOS `.app` bundle; refusing to delete non-bundle files)",
+            display_path.display()
+        ));
+    }
+
+    Ok(())
+}
+
+fn resolve_abs_lexical(path: &Path) -> Result<PathBuf, String> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| format!("failed to resolve current working directory: {}", e))?
+            .join(path)
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return Ok(canon);
+    }
+
+    let lex = lexical_normalize(&abs);
+    let mut cur = lex.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return Ok(out);
+        }
+        let Some(fname) = cur.file_name() else {
+            return Ok(lex);
+        };
+        tail.push(fname.to_os_string());
+        let Some(parent) = cur.parent() else {
+            return Ok(lex);
+        };
+        cur = parent;
+    }
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Assembles a deterministic macOS `.app` bundle, copies declared resources and frameworks,
@@ -50,6 +329,8 @@ pub fn package_app_bundle_with_stamp(
     if bundle.app_name.trim().is_empty() || bundle.bundle_id.trim().is_empty() {
         return Err("`[bundle]` requires non-empty `app_name` and `bundle_id`".to_string());
     }
+
+    let normalized_out = validate_bundle_output_path(spec, out_app_path)?;
 
     // Validate all declared icon/resource paths before staging.
     let mut icon_filename: Option<String> = None;
@@ -96,7 +377,7 @@ pub fn package_app_bundle_with_stamp(
         }
     }
 
-    if let Some(parent) = out_app_path.parent() {
+    if let Some(parent) = normalized_out.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| {
                 format!(
@@ -108,7 +389,16 @@ pub fn package_app_bundle_with_stamp(
         }
     }
 
-    let stage_path = PathBuf::from(format!("{}.linc.tmp", out_app_path.display()));
+    let parent_dir = normalized_out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let out_fname = normalized_out
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("invalid bundle output path `{}`", normalized_out.display()))?;
+    let pid = process::id();
+    let stage_path = parent_dir.join(format!("{}.{}.linc.tmp", out_fname, pid));
     if stage_path.exists() {
         fs::remove_dir_all(&stage_path).map_err(|e| {
             format!(
@@ -133,9 +423,15 @@ pub fn package_app_bundle_with_stamp(
         return Err(err);
     }
 
-    // Atomically replace any existing `.app` bundle using a temporary swap-out directory.
-    if out_app_path.exists() {
-        let backup_path = PathBuf::from(format!("{}.linc.old", out_app_path.display()));
+    // Re-validate immediately before atomic swap to guard against races during compilation/signing.
+    if let Err(err) = validate_bundle_output_path(spec, &normalized_out) {
+        let _ = fs::remove_dir_all(&stage_path);
+        return Err(err);
+    }
+
+    // Atomically replace any existing verified `.app` bundle using a temporary swap-out directory.
+    if fs::symlink_metadata(&normalized_out).is_ok() {
+        let backup_path = parent_dir.join(format!("{}.{}.linc.old", out_fname, pid));
         if backup_path.exists() {
             fs::remove_dir_all(&backup_path).map_err(|e| {
                 let _ = fs::remove_dir_all(&stage_path);
@@ -146,34 +442,35 @@ pub fn package_app_bundle_with_stamp(
                 )
             })?;
         }
-        if let Err(e) = fs::rename(out_app_path, &backup_path) {
+        if let Err(e) = fs::rename(&normalized_out, &backup_path) {
             let _ = fs::remove_dir_all(&stage_path);
             return Err(format!(
                 "failed to stage existing bundle `{}` out of the way: {}",
-                out_app_path.display(),
+                normalized_out.display(),
                 e
             ));
         }
-        if let Err(e) = fs::rename(&stage_path, out_app_path) {
-            let _ = fs::rename(&backup_path, out_app_path);
+        if let Err(e) = fs::rename(&stage_path, &normalized_out) {
+            let _ = fs::rename(&backup_path, &normalized_out);
             let _ = fs::remove_dir_all(&stage_path);
             return Err(format!(
                 "failed to move signed bundle into `{}`: {}",
-                out_app_path.display(),
+                normalized_out.display(),
                 e
             ));
         }
         let _ = fs::remove_dir_all(&backup_path);
-    } else if let Err(e) = fs::rename(&stage_path, out_app_path) {
+    } else if let Err(e) = fs::rename(&stage_path, &normalized_out) {
         let _ = fs::remove_dir_all(&stage_path);
         return Err(format!(
             "failed to move signed bundle into `{}`: {}",
-            out_app_path.display(),
+            normalized_out.display(),
             e
         ));
     }
 
-    let canonical_app = fs::canonicalize(out_app_path).unwrap_or_else(|_| out_app_path.to_path_buf());
+    let canonical_app =
+        fs::canonicalize(&normalized_out).unwrap_or_else(|_| normalized_out.clone());
     Ok(SignedAppBundleArtifact {
         executable_path: canonical_app.join("Contents").join("MacOS").join(exec_name),
         plist_path: canonical_app.join("Contents").join("Info.plist"),

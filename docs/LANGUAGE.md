@@ -181,4 +181,4 @@ switch_usage = "my-switch status|linc|rust"
 switch_notes = "Optional switcher notes"
 ```
 
-Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stamp `__TEXT,__linc_meta` and `Info.plist` `LincMetadata`, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, and ad-hoc sign inside-out (`codesign -s -`). Inspect any emitted binary or `.app` bundle with `linc inspect <target> [--json]`.
+Run `linc bundle <dir_or_linc.toml> --release -o /path/to/MyApp.app` to compile, stamp `__TEXT,__linc_meta` and `Info.plist` `LincMetadata`, stage `Contents/Resources/` and `Contents/Frameworks/`, add `@executable_path/../Frameworks` to `LC_RPATH`, and ad-hoc sign inside-out (`codesign -s -`). `-o` is the `.app` bundle path itself (for example `dist/MyApp.app`), **not** a parent directory; `linc bundle` validates `-o` before building and refuses paths that do not end in `.app`, overlap project/source/input directories, or point to an existing non-bundle directory. Inspect any emitted binary or `.app` bundle with `linc inspect <target> [--json]`.

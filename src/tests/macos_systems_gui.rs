@@ -3487,3 +3487,196 @@ end
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_bundle_output_path_safety_guards() {
+    let base = env::temp_dir().join(format!("linc_bundle_guard_{}", process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let proj_dir = base.join("src_proj");
+    let res_dir = proj_dir.join("assets");
+    let dist_dir = base.join("dist");
+    fs::create_dir_all(&res_dir).expect("mkdir assets");
+    fs::create_dir_all(&dist_dir).expect("mkdir dist");
+
+    fs::write(
+        proj_dir.join("main.linc"),
+        "module main\nfn @main() -> i64 eff[pure]\n  block @entry\n    %z:i64 = const.i64 0\n    ret.i64 %z\nend\n",
+    )
+    .expect("write main.linc");
+    fs::write(res_dir.join("keep.txt"), "keep-me\n").expect("write asset");
+    fs::write(
+        proj_dir.join("linc.toml"),
+        r#"[package]
+name = "safe-demo"
+version = "0.1.0"
+entry = "main.linc"
+kind = "gui"
+
+[bundle]
+app_name = "SafeDemo"
+bundle_id = "org.mlabo.safe-demo"
+resources = ["assets"]
+"#,
+    )
+    .expect("write linc.toml");
+
+    let spec = project::resolve_project_input(&proj_dir).expect("resolve spec");
+    let prog = frontend::load_program_with_roots(&spec.entry_path, &spec.module_roots)
+        .expect("load prog");
+    let rep = check_program_full(&prog);
+    assert!(rep.diagnostics.is_empty(), "diags: {:?}", rep.diagnostics);
+    let img = arm64::compile_program(&prog).expect("compile");
+    let tmp_bin = base.join("safe-demo.bin");
+    macho::write_macho_arm64_with_minos(
+        &tmp_bin,
+        &img.bytes,
+        &img.imports,
+        &img.symbols,
+        img.bss_size,
+        spec.min_macos,
+    )
+    .expect("emit macho");
+
+    // 1. Existing project directory passed as -o must be refused without touching sources.
+    let err_proj = bundle::package_app_bundle(&spec, &tmp_bin, &proj_dir)
+        .expect_err("must refuse project root as -o");
+    assert!(err_proj.contains("SafeDemo.app"), "expected hint: {}", err_proj);
+    assert!(proj_dir.join("main.linc").is_file(), "source must survive");
+    assert!(proj_dir.join("linc.toml").is_file(), "manifest must survive");
+
+    // 2. Existing parent directory (dist/) passed as -o must be refused without wiping files.
+    let sentinel = dist_dir.join("precious.txt");
+    fs::write(&sentinel, "do-not-delete").expect("write sentinel");
+    let err_dist = bundle::package_app_bundle(&spec, &tmp_bin, &dist_dir)
+        .expect_err("must refuse existing parent dir");
+    assert!(
+        err_dist.contains("SafeDemo.app"),
+        "expected SafeDemo.app hint: {}",
+        err_dist
+    );
+    assert_eq!(
+        fs::read_to_string(&sentinel).expect("sentinel survived"),
+        "do-not-delete"
+    );
+
+    // 3. Non-existent path missing .app suffix and empty-stem .app must be refused.
+    let err_noext = bundle::package_app_bundle(&spec, &tmp_bin, &dist_dir.join("SafeDemo"))
+        .expect_err("must refuse missing .app");
+    assert!(
+        err_noext.contains("SafeDemo.app"),
+        "expected .app suggestion: {}",
+        err_noext
+    );
+    let err_dotapp = bundle::package_app_bundle(&spec, &tmp_bin, &dist_dir.join(".app"))
+        .expect_err("must refuse bare .app");
+    assert!(err_dotapp.contains("SafeDemo.app"), "err: {}", err_dotapp);
+
+    // 4. Project whose own folder is literally named Something.app must never wipe itself.
+    let dot_app_proj = base.join("SourceNamed.app");
+    fs::create_dir_all(&dot_app_proj).expect("mkdir SourceNamed.app");
+    fs::write(
+        dot_app_proj.join("main.linc"),
+        "module main\nfn @main() -> i64 eff[pure]\n  block @entry\n    %z:i64 = const.i64 0\n    ret.i64 %z\nend\n",
+    )
+    .expect("write dot_app main");
+    fs::write(
+        dot_app_proj.join("linc.toml"),
+        r#"[package]
+name = "source-named"
+entry = "main.linc"
+kind = "gui"
+
+[bundle]
+app_name = "SourceNamed"
+bundle_id = "org.mlabo.source-named"
+"#,
+    )
+    .expect("write dot_app toml");
+    let dot_app_spec = project::resolve_project_input(&dot_app_proj).expect("resolve dot_app");
+    let err_self = bundle::package_app_bundle(&dot_app_spec, &tmp_bin, &dot_app_proj)
+        .expect_err("must refuse wiping .app-named project root");
+    assert!(err_self.contains("overlaps or contains"), "err: {}", err_self);
+    assert!(dot_app_proj.join("main.linc").is_file(), "source must survive");
+
+    // 5. Existing non-bundle directory ending in .app must be refused (non-bundle files & partial Contents).
+    let fake_app = dist_dir.join("NotABundle.app");
+    fs::create_dir_all(&fake_app).expect("mkdir fake_app");
+    fs::write(fake_app.join("notes.txt"), "keep").expect("write notes");
+    let err_fake = bundle::package_app_bundle(&spec, &tmp_bin, &fake_app)
+        .expect_err("must refuse non-bundle .app dir");
+    assert!(
+        err_fake.contains("unexpected top-level entry"),
+        "err: {}",
+        err_fake
+    );
+    assert!(fake_app.join("notes.txt").is_file(), "fake_app notes must survive");
+
+    let partial_app = dist_dir.join("Partial.app");
+    fs::create_dir_all(partial_app.join("Contents")).expect("mkdir partial Contents");
+    fs::write(partial_app.join("Contents/data.txt"), "keep").expect("write partial data");
+    let err_partial = bundle::package_app_bundle(&spec, &tmp_bin, &partial_app)
+        .expect_err("must refuse partial Contents dir without Info.plist/MacOS");
+    assert!(err_partial.contains("missing `Contents/Info.plist`"), "err: {}", err_partial);
+    assert!(partial_app.join("Contents/data.txt").is_file());
+
+    // 6. Symlink and regular file ending in .app must be refused.
+    let link_target = base.join("real_target");
+    fs::create_dir_all(&link_target).expect("mkdir link_target");
+    fs::write(link_target.join("safe.txt"), "ok").expect("write safe.txt");
+    let link_app = dist_dir.join("Link.app");
+    std::os::unix::fs::symlink(&link_target, &link_app).expect("symlink");
+    let err_link = bundle::package_app_bundle(&spec, &tmp_bin, &link_app)
+        .expect_err("must refuse symlink .app");
+    assert!(err_link.contains("symlink"), "err: {}", err_link);
+    assert!(link_target.join("safe.txt").is_file());
+
+    let file_app = dist_dir.join("Regular.app");
+    fs::write(&file_app, "not-a-dir").expect("write file_app");
+    let err_file = bundle::package_app_bundle(&spec, &tmp_bin, &file_app)
+        .expect_err("must refuse regular file .app");
+    assert!(err_file.contains("non-directory"), "err: {}", err_file);
+    assert_eq!(fs::read_to_string(&file_app).expect("read"), "not-a-dir");
+
+    // 7. Placing output inside a declared resource directory must be refused (prevents recursive copy).
+    let err_in_res = bundle::package_app_bundle(&spec, &tmp_bin, &res_dir.join("SafeDemo.app"))
+        .expect_err("must refuse output inside resource dir");
+    assert!(err_in_res.contains("bundle input directory"), "err: {}", err_in_res);
+
+    // 8. Valid build with trailing slash succeeds and cleans up temp staging dirs.
+    let trailing_app = PathBuf::from(format!("{}/", dist_dir.join("SafeDemo.app").display()));
+    let art1 = bundle::package_app_bundle(&spec, &tmp_bin, &trailing_app)
+        .expect("valid bundle with trailing slash");
+    assert!(art1.plist_path.is_file());
+    assert!(art1.executable_path.is_file());
+    assert_eq!(
+        fs::read_to_string(art1.app_path.join("Contents/Resources/assets/keep.txt"))
+            .expect("bundled asset"),
+        "keep-me\n"
+    );
+
+    // 9. Re-bundling over a recognized existing .app (even with Finder .DS_Store) succeeds cleanly.
+    fs::write(art1.app_path.join(".DS_Store"), "finder").expect("write .DS_Store");
+    let art2 = bundle::package_app_bundle(&spec, &tmp_bin, &dist_dir.join("SafeDemo.app"))
+        .expect("re-bundle over recognized .app");
+    assert!(art2.plist_path.is_file());
+    assert!(!art2.app_path.join(".DS_Store").exists(), "old bundle replaced");
+
+    // 10. Replacing a pre-existing empty .app directory succeeds cleanly.
+    let empty_app = dist_dir.join("Empty.app");
+    fs::create_dir_all(&empty_app).expect("mkdir empty_app");
+    let art3 = bundle::package_app_bundle(&spec, &tmp_bin, &empty_app)
+        .expect("bundle into empty .app dir");
+    assert!(art3.plist_path.is_file());
+
+    // Confirm no leftover *.linc.tmp or *.linc.old entries remain in dist/.
+    for entry in fs::read_dir(&dist_dir).expect("read dist") {
+        let name = entry.expect("entry").file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.ends_with(".linc.tmp") && !name.ends_with(".linc.old"),
+            "unexpected leftover temp entry: {}",
+            name
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}

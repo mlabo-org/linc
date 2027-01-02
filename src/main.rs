@@ -210,7 +210,8 @@ fn print_usage() {
            linc inspect <binary_or_app> [--json]\n\
            linc std-index [module] [--json]\n\
          \n\
-         <target> may be a `.linc` file, a `linc.toml` file, or a directory containing `linc.toml`."
+         <target> may be a `.linc` file, a `linc.toml` file, or a directory containing `linc.toml`.\n\
+         For `linc bundle`, `-o` is the `.app` bundle path itself (e.g. `dist/MyApp.app`), not a parent directory."
     );
 }
 
@@ -795,9 +796,23 @@ fn cmd_bundle(args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "usage: linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]\n\
+                     \n\
+                     NOTE: `-o` is the `.app` bundle path itself (e.g. `dist/MyApp.app`), NOT a parent directory.\n\
+                     Existing paths are only replaced if they are a recognized macOS `.app` bundle (or an empty `.app` directory)."
+                );
+                return 0;
+            }
             "--json" => json_mode = true,
             "--release" | "--debug-checks" | "--no-opt" => {}
-            "-o" if i + 1 < args.len() => {
+            "-o" => {
+                if i + 1 >= args.len() {
+                    eprintln!("missing path after `-o`");
+                    eprintln!("usage: linc bundle [dir_or_linc.toml] [-o <OutDir>/<App>.app] [--rpath <path>]... [--release] [--debug-checks] [--no-opt] [--json]");
+                    return 2;
+                }
                 out_opt = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
             }
@@ -841,7 +856,19 @@ fn cmd_bundle(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let out_app_path = out_opt.unwrap_or_else(|| spec.root_dir.join(format!("{}.app", bundle_spec.app_name)));
+    let out_app_path =
+        out_opt.unwrap_or_else(|| spec.root_dir.join(format!("{}.app", bundle_spec.app_name)));
+    let out_app_path = match bundle::validate_bundle_output_path(&spec, &out_app_path) {
+        Ok(p) => p,
+        Err(msg) => {
+            if json_mode {
+                println!("{{\"ok\":false,\"error\":{}}}", json_str(&msg));
+            } else {
+                eprintln!("bundle error: {}", msg);
+            }
+            return 1;
+        }
+    };
     let (do_opt, debug_checks) = resolve_build_flags(&spec, args);
     let rpaths = merge_rpaths(&spec.rpaths, &cli_rpaths, true);
 
